@@ -86,6 +86,15 @@ const char *inv_names[] =
 
 int	force_icons[NUM_FORCE_POWERS];
 
+// JKEnhanced 4C: the "_na" icons (no outline), shown on the wheel at rest; 0 where there isn't one
+static qhandle_t force_icons_na[NUM_FORCE_POWERS];
+static qhandle_t inv_icons_na[INV_MAX];
+
+// JKEnhanced 4C wheel art (optional: 0 if the file isn't there, then plain shapes are drawn)
+static qhandle_t	wheelBgShader;
+static qhandle_t	wheelHoverShader;
+static sfxHandle_t	wheelRoamSound;		// JKEnhanced 4C: moving onto a wheel slot (the menus' hover sound)
+
 
 void CG_DrawDataPadHUD( centity_t *cent );
 void CG_DrawDataPadObjectives(const centity_t *cent );
@@ -264,6 +273,8 @@ vmCvar_t	cg_drawAwareness;
 vmCvar_t	cg_drawLightMeter;
 vmCvar_t	cg_damageIndicator;
 vmCvar_t	cg_threatCues;
+vmCvar_t	cg_wheelSensitivity;
+vmCvar_t	cg_wheelTapMs;
 vmCvar_t	cg_crosshairIdentifyTarget;
 vmCvar_t	cg_dynamicCrosshair;
 vmCvar_t	cg_crosshairForceHint;
@@ -440,6 +451,8 @@ static cvarTable_t cvarTable[] = {
 	{ &cg_drawAwareness, "cg_drawAwareness", "1", CVAR_ARCHIVE },	// "?" / "!" over enemies who are onto you
 	{ &cg_drawLightMeter, "cg_drawLightMeter", "1", CVAR_ARCHIVE },	// how lit you are while crouched
 	{ &cg_damageIndicator, "cg_damageIndicator", "1", CVAR_ARCHIVE },	// JKEnhanced: red marks around the crosshair pointing at whoever just hit you
+	{ &cg_wheelSensitivity, "cg_wheelSensitivity", "1", CVAR_ARCHIVE },	// JKEnhanced 4C: wheel cursor speed
+	{ &cg_wheelTapMs, "cg_wheelTapMs", "200", CVAR_ARCHIVE },	// JKEnhanced 4C: +wheel released sooner holsters; held this long opens the wheel (0 = open at once)
 	{ &cg_threatCues, "cg_threatCues", "1", CVAR_ARCHIVE },	// JKEnhanced: sniper laser while they charge a shot, markers on live grenades/mines near you
 	{ &cg_dynamicCrosshair, "cg_dynamicCrosshair", "0", 0 },
 	// NOTE : I also create this in UI_Init()
@@ -1738,6 +1751,7 @@ static void CG_RegisterGraphics( void ) {
 			if (bg_itemlist[i].giTag < INV_MAX)
 			{
 				inv_icons[bg_itemlist[i].giTag] = cgi_R_RegisterShaderNoMip( bg_itemlist[i].icon );
+				inv_icons_na[bg_itemlist[i].giTag] = cgi_R_RegisterShaderNoMip( va( "%s_na", bg_itemlist[i].icon ) );
 			}
 		}
 	}
@@ -2469,8 +2483,13 @@ void CG_Init( int serverCommandSequence ) {
 		if (force_icon_files[i])
 		{
 			force_icons[i] = cgi_R_RegisterShaderNoMip( force_icon_files[i] );
+			force_icons_na[i] = cgi_R_RegisterShaderNoMip( va( "%s_na", force_icon_files[i] ) );
 		}
 	}
+
+	wheelBgShader = cgi_R_RegisterShaderNoMip( "gfx/hud/jke/wheel_bg" );
+	wheelHoverShader = cgi_R_RegisterShaderNoMip( "gfx/hud/jke/wheel_hover" );
+	wheelRoamSound = cgi_S_RegisterSound( "sound/interface/menuroam.wav" );
 
 	CG_LoadHudMenu();      // load new hud stuff
 
@@ -3344,6 +3363,36 @@ void CG_LoadHudMenu(void)
 	}
 
 	CG_LoadMenus(hudSet);
+
+	// JKEnhanced 4C: the wheel's look. Optional; skipped if the HUD set already loaded it.
+	if ( !cgi_UI_GetMenuByName( "wheelforce" ) )
+	{
+		fileHandle_t f = 0;
+		const int len = cgi_FS_FOpenFile( "ui/wheel.menu", &f, FS_READ );
+		if ( f )
+		{
+			cgi_FS_FCloseFile( f );
+		}
+		if ( f && len > 0 )
+		{
+			CG_ParseMenu( "ui/wheel.menu" );
+		}
+	}
+
+	// JKEnhanced 4C: the gadget bar's look. Optional, the same way.
+	if ( !cgi_UI_GetMenuByName( "gadgets" ) )
+	{
+		fileHandle_t f = 0;
+		const int len = cgi_FS_FOpenFile( "ui/gadgets.menu", &f, FS_READ );
+		if ( f )
+		{
+			cgi_FS_FCloseFile( f );
+		}
+		if ( f && len > 0 )
+		{
+			CG_ParseMenu( "ui/gadgets.menu" );
+		}
+	}
 }
 
 
@@ -4342,6 +4391,1175 @@ void CG_DrawForceSelect( void )
 			int x = ( SCREEN_WIDTH - w ) / 2;
 			cgi_R_Font_DrawString(x, (SCREEN_HEIGHT - 24) + yOffset, text, colorTable[CT_ICON_BLUE], cgs.media.qhFontSmall, -1, 1.0f, cgs.widthRatioCoef);
 	}
+}
+
+/*
+===============================================================================
+JKEnhanced 4C: the radial wheel.
+
+Hold +wheel to open it and release to pick. The game is paused while it's open
+(CL_MouseCapture), so cg.time stands still and the wheel uses real time.
+- Force page: three pies, light, neutral and dark. The mouse picks a pie, the scroll wheel
+  ("wheelscroll") changes the power inside it, and release selects it.
+- Gear page: eight fixed slots (unarmed, saber, pistol, medium, heavy, throwable, two items).
+  The mouse picks a slot; the scroll wheel changes what's in it when it holds more than one.
+  The drop key ("wheeldrop") drops what's under the cursor.
+- Left click ("wheelnext") switches pages. See CL_KeyDownEvent for the mouse keys.
+===============================================================================
+*/
+#define WHEEL_MAX_ENTRIES	32
+#define WHEEL_RADIUS		110.0f	// virtual 480-line units
+#define WHEEL_DEADZONE		12.0f	// cursor must move this far before it picks
+#define WHEEL_CURSOR_MAX	60.0f	// cursor is held inside this, so changing direction is quick
+#define WHEEL_ICON			32.0f
+#define WHEEL_ICON_HOVER	46.0f
+#define WHEEL_FADE_MS		120
+
+enum { WHEEL_FORCE, WHEEL_GEAR, WHEEL_PAGES };
+
+// gear page: eight fixed slots, each placed by its own item in wheel.menu. A slot with more than
+// one thing in it (give all, extra items) scrolls like a Force pie; an empty slot can't be picked.
+// Unarmed holsters (fists if you have them, else empty hands). Extra item kinds share item 2.
+enum { GEAR_UNARMED, GEAR_SABER, GEAR_PISTOL, GEAR_MEDIUM, GEAR_HEAVY, GEAR_THROWABLE, GEAR_ITEM1, GEAR_ITEM2, GEAR_SLOTS };
+static const char *gearSlotItem[GEAR_SLOTS] = { "gear_unarmed", "gear_saber", "gear_pistol", "gear_medium",
+	"gear_heavy", "gear_throwable", "gear_item1", "gear_item2" };
+#define GEAR_ITEM			4096	// slot entries: a weapon number, or GEAR_ITEM + an INV_* index
+static int gearLast[GEAR_SLOTS] = { -1, -1, -1, -1, -1, -1, -1, -1 };	// last pick per slot
+enum { SIDE_LIGHT, SIDE_NEUTRAL, SIDE_DARK, SIDE_COUNT };
+
+// pie directions, in degrees clockwise from straight up
+static const float	wheelSideAngle[SIDE_COUNT] = { 240.0f, 0.0f, 120.0f };
+static int			wheelSideLast[SIDE_COUNT] = { -1, -1, -1 };	// last power picked in each pie (showPowers index)
+static const char *wheelSideItem[SIDE_COUNT] = { "pie_light", "pie_neutral", "pie_dark" };
+static const char *wheelSideKey[SIDE_COUNT] = { "SPMOD_WHEEL_LIGHT", "SPMOD_WHEEL_NEUTRAL", "SPMOD_WHEEL_DARK" };
+static const char *wheelSideEnglish[SIDE_COUNT] = { "LIGHT", "NEUTRAL", "DARK" };
+
+static struct
+{
+	qboolean	open;
+	int			page;
+	int			lastPage;		// the wheel opens on the page used last
+	int			hover;			// gear: the slot. Force: the pie.
+	float		aimX, aimY;		// cursor offset from the centre
+	int			openTime;		// real ms
+	int			hoverTime;		// real ms when the highlight moved (it grows in from then)
+
+	// gear page (GEAR_* slots)
+	int			slotCount[GEAR_SLOTS];					// 0 = empty slot
+	int			slot[GEAR_SLOTS][WHEEL_MAX_ENTRIES];	// weapon, or GEAR_ITEM + INV_*
+	int			slotPick[GEAR_SLOTS];					// position in slot[]
+
+	// Force page
+	int			sideCount[SIDE_COUNT];
+	int			side[SIDE_COUNT][MAX_SHOWPOWERS];	// showPowers index
+	int			sidePick[SIDE_COUNT];				// position in side[]
+} wheel;
+
+static int CG_WheelPowerSide( int power )
+{
+	switch ( power )
+	{
+	case FP_ABSORB:
+	case FP_HEAL:
+	case FP_PROTECT:
+	case FP_TELEPATHY:
+	case FP_STASIS:
+		return SIDE_LIGHT;
+	case FP_DRAIN:
+	case FP_LIGHTNING:
+	case FP_RAGE:
+	case FP_GRIP:
+	case FP_INSANITY:
+		return SIDE_DARK;
+	default:
+		return SIDE_NEUTRAL;
+	}
+}
+
+static qboolean CG_WheelBuildForce( void )
+{
+	int total = 0;
+	for ( int s = 0; s < SIDE_COUNT; s++ )
+	{
+		wheel.sideCount[s] = 0;
+		wheel.sidePick[s] = 0;
+	}
+	for ( int i = 0; i < MAX_SHOWPOWERS; i++ )
+	{
+		if ( ForcePower_Valid( i ) && force_icons[showPowers[i]] )
+		{
+			const int s = CG_WheelPowerSide( showPowers[i] );
+			wheel.side[s][wheel.sideCount[s]++] = i;
+			total++;
+		}
+	}
+	if ( !total )
+	{
+		return qfalse;
+	}
+
+	// each pie starts on its last pick; the one holding the current power starts on that,
+	// and the cursor starts on that pie
+	wheel.hover = -1;
+	for ( int s = 0; s < SIDE_COUNT; s++ )
+	{
+		for ( int k = 0; k < wheel.sideCount[s]; k++ )
+		{
+			if ( wheel.side[s][k] == wheelSideLast[s] )
+			{
+				wheel.sidePick[s] = k;
+			}
+		}
+		for ( int k = 0; k < wheel.sideCount[s]; k++ )
+		{
+			if ( wheel.side[s][k] == cg.forcepowerSelect )
+			{
+				wheel.sidePick[s] = k;
+				wheel.hover = s;
+			}
+		}
+		if ( wheel.hover < 0 && wheel.sideCount[s] )
+		{
+			wheel.hover = s;
+		}
+	}
+	return qtrue;
+}
+
+// can this weapon be picked from the wheel: carried, usable, with ammo (det packs always)
+static qboolean CG_WheelWeaponUsable( int w )
+{
+	if ( w <= WP_NONE || w >= WP_NUM_WEAPONS || !playerUsableWeapons[w] || !cg.snap->ps.weapons[w] )
+	{
+		return qfalse;
+	}
+	const int ammo = weaponData[w].ammoIndex;
+	if ( ammo != AMMO_NONE && w != WP_DET_PACK )
+	{
+		const int use = Q_min( weaponData[w].energyPerShot, weaponData[w].altEnergyPerShot );
+		if ( cg.snap->ps.ammo[ammo] < use )
+		{
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+extern Vehicle_t *G_IsRidingVehicle( gentity_t *ent );
+
+// a script or a seat decides the weapon: no weapon picking, no holstering
+static qboolean CG_WeaponsLocked( void )
+{
+	return (qboolean)( ( g_entities[0].flags & FL_LOCK_PLAYER_WEAPONS ) || ( cg.snap->ps.eFlags & EF_LOCKED_TO_WEAPON )
+		|| G_IsRidingVehicle( cg_entities[0].gent ) );
+}
+
+// unarmed: fists if you have them, else empty hands
+static int CG_UnarmedWeapon( void )
+{
+	return cg.snap->ps.weapons[WP_MELEE] ? WP_MELEE : WP_NONE;
+}
+
+static int holsteredWeapon = WP_NONE;	// what the last holster put away (not saved: a load forgets it)
+
+// put the weapon away (no weapon select bar), remembering what it was
+static void CG_HolsterWeapon( void )
+{
+	if ( !cg.snap || CG_WeaponsLocked() || cg.snap->ps.stats[STAT_HEALTH] <= 0 )
+	{
+		return;
+	}
+	const int w = CG_UnarmedWeapon();
+	if ( cg.weaponSelect != w )
+	{
+		if ( cg.weaponSelect != WP_MELEE && cg.weaponSelect != WP_NONE )
+		{
+			holsteredWeapon = cg.weaponSelect;
+		}
+		cg.weaponSelect = w;
+	}
+}
+
+// "holster" and a tap of the wheel key: put the weapon away; again while unarmed, draw back the
+// one that was put away (if you still have it)
+void CG_Holster_f( void )
+{
+	if ( !cg.snap || CG_WeaponsLocked() || cg.snap->ps.stats[STAT_HEALTH] <= 0 )
+	{
+		return;
+	}
+	const qboolean unarmed = (qboolean)( cg.weaponSelect == WP_MELEE || cg.weaponSelect == WP_NONE );
+	if ( unarmed && holsteredWeapon > WP_NONE && CG_WheelWeaponUsable( holsteredWeapon ) )
+	{
+		cg.weaponSelect = holsteredWeapon;
+		holsteredWeapon = WP_NONE;
+		return;
+	}
+	CG_HolsterWeapon();
+}
+
+// the gear slot a weapon belongs in: its loadout class; fists and empty hands are unarmed;
+// the saber and other unclassed weapons (stun baton) share the saber slot
+static int CG_GearWeaponSlot( int w )
+{
+	if ( w == WP_MELEE || w == WP_NONE )
+	{
+		return GEAR_UNARMED;
+	}
+	switch ( weaponData[w].loadoutClass )
+	{
+	case WPCLASS_PISTOL:	return GEAR_PISTOL;
+	case WPCLASS_MEDIUM:	return GEAR_MEDIUM;
+	case WPCLASS_HEAVY:		return GEAR_HEAVY;
+	case WPCLASS_THROWABLE:	return GEAR_THROWABLE;
+	default:				return GEAR_SABER;
+	}
+}
+
+static void CG_GearAdd( int s, int entry )
+{
+	if ( wheel.slotCount[s] < WHEEL_MAX_ENTRIES )
+	{
+		wheel.slot[s][wheel.slotCount[s]++] = entry;
+	}
+}
+
+// what slot s holds now, or -1 when it's empty
+static int CG_GearPick( int s )
+{
+	return wheel.slotCount[s] ? wheel.slot[s][wheel.slotPick[s]] : -1;
+}
+
+// fill the eight slots; false if all are empty
+static qboolean CG_WheelBuildGear( void )
+{
+	for ( int s = 0; s < GEAR_SLOTS; s++ )
+	{
+		wheel.slotCount[s] = 0;
+		wheel.slotPick[s] = 0;
+	}
+
+	if ( !CG_WeaponsLocked() )
+	{
+		CG_GearAdd( GEAR_UNARMED, CG_UnarmedWeapon() );
+		for ( int w = WP_NONE + 1; w < WP_NUM_WEAPONS; w++ )
+		{
+			if ( w != WP_MELEE && CG_WheelWeaponUsable( w ) )
+			{
+				CG_RegisterWeapon( w );
+				if ( cg_weapons[w].weaponIcon )
+				{
+					CG_GearAdd( CG_GearWeaponSlot( w ), w );
+				}
+			}
+		}
+	}
+
+	// items: the first kind in item 1, the rest share item 2
+	int kinds = 0;
+	for ( int i = INV_ELECTROBINOCULARS; i <= INV_SENTRY; i++ )
+	{
+		if ( CG_InventorySelectable( i ) && inv_icons[i] )
+		{
+			CG_GearAdd( kinds ? GEAR_ITEM2 : GEAR_ITEM1, GEAR_ITEM + i );
+			kinds++;
+		}
+	}
+
+	// each slot starts on its last pick, or on what you hold / have selected; the cursor starts
+	// on the weapon in hand
+	int any = -1;
+	wheel.hover = -1;
+	for ( int s = 0; s < GEAR_SLOTS; s++ )
+	{
+		if ( !wheel.slotCount[s] )
+		{
+			continue;
+		}
+		if ( any < 0 )
+		{
+			any = s;
+		}
+		for ( int k = 0; k < wheel.slotCount[s]; k++ )
+		{
+			if ( wheel.slot[s][k] == gearLast[s] )
+			{
+				wheel.slotPick[s] = k;
+			}
+		}
+		for ( int k = 0; k < wheel.slotCount[s]; k++ )	// what's in hand or selected wins
+		{
+			const int e = wheel.slot[s][k];
+			if ( e == cg.snap->ps.weapon || e == GEAR_ITEM + cg.inventorySelect )
+			{
+				wheel.slotPick[s] = k;
+			}
+			if ( e == cg.snap->ps.weapon )
+			{
+				wheel.hover = s;
+			}
+		}
+	}
+	if ( any < 0 )
+	{
+		return qfalse;
+	}
+	if ( wheel.hover < 0 )
+	{
+		wheel.hover = any;
+	}
+	return qtrue;
+}
+
+// switch to a page; false (and nothing changes) if it has nothing on it
+static qboolean CG_WheelSetPage( int page )
+{
+	const int oldHover = wheel.hover;
+	if ( page == WHEEL_GEAR )
+	{
+		// (only fails with nothing at all to show, and then this page was never usable)
+		if ( !CG_WheelBuildGear() )
+		{
+			wheel.hover = oldHover;
+			return qfalse;
+		}
+	}
+	else if ( !CG_WheelBuildForce() )
+	{
+		wheel.hover = oldHover;
+		return qfalse;
+	}
+	wheel.page = page;
+	wheel.aimX = wheel.aimY = 0;
+	wheel.hoverTime = cgi_Milliseconds();	// the starting slot grows in too
+	return qtrue;
+}
+
+static qboolean CG_WheelAllowed( void )
+{
+	if ( !cg.snap || in_camera )
+	{
+		return qfalse;
+	}
+	if ( cg.predicted_player_state.stats[STAT_HEALTH] <= 0 || cg.snap->ps.pm_type == PM_INTERMISSION )
+	{
+		return qfalse;
+	}
+	if ( cg.snap->ps.viewEntity > 0 && cg.snap->ps.viewEntity < ENTITYNUM_WORLD )
+	{
+		return qfalse;
+	}
+	return qtrue;
+}
+
+// under the cursor: a showPowers index (Force), or a weapon / GEAR_ITEM + INV_* (gear);
+// -1 when that pie or slot is empty (it can still be hovered, to see what goes there)
+static int CG_WheelCurrentPick( void )
+{
+	if ( wheel.hover < 0 )
+	{
+		return -1;
+	}
+	if ( wheel.page == WHEEL_FORCE )
+	{
+		return wheel.sideCount[wheel.hover] ? wheel.side[wheel.hover][wheel.sidePick[wheel.hover]] : -1;
+	}
+	return CG_GearPick( wheel.hover );
+}
+
+static void CG_WheelClose( qboolean confirm )
+{
+	if ( !wheel.open )
+	{
+		return;
+	}
+	wheel.open = qfalse;
+	cgi_MouseCapture( 0, NULL, NULL );
+
+	if ( !confirm || wheel.hover < 0 )
+	{
+		return;
+	}
+	const int pick = CG_WheelCurrentPick();
+	wheel.lastPage = wheel.page;
+	if ( pick < 0 )
+	{
+		return;	// released on an empty slot: nothing changes
+	}
+	if ( wheel.page == WHEEL_FORCE )
+	{
+		// every pie keeps what you scrolled it to for next time
+		for ( int s = 0; s < SIDE_COUNT; s++ )
+		{
+			if ( wheel.sideCount[s] )
+			{
+				wheelSideLast[s] = wheel.side[s][wheel.sidePick[s]];
+			}
+		}
+		cg.forcepowerSelect = pick;
+	}
+	else
+	{
+		// every slot keeps what you scrolled it to for next time
+		for ( int s = 0; s < GEAR_SLOTS; s++ )
+		{
+			if ( wheel.slotCount[s] )
+			{
+				gearLast[s] = CG_GearPick( s );
+			}
+		}
+		if ( pick >= GEAR_ITEM )
+		{
+			cg.inventorySelect = pick - GEAR_ITEM;
+		}
+		else if ( wheel.hover == GEAR_UNARMED )
+		{
+			CG_HolsterWeapon();	// the slot always holsters; the tap toggles
+		}
+		else if ( CG_WheelWeaponUsable( pick ) && pick != cg.snap->ps.weapon )
+		{
+			cg.weaponSelect = pick;
+		}
+	}
+	// no stock select bar after a wheel pick (the gadget bar shows the choice), and hide any up now
+	cg.forcepowerSelectTime = cg.inventorySelectTime = cg.weaponSelectTime = 0;
+	cgi_S_StartSound( NULL, 0, CHAN_AUTO, cgs.media.selectSound2 );
+}
+
+static void CG_WheelOpen( void )
+{
+	if ( wheel.open || !CG_WheelAllowed() )
+	{
+		return;
+	}
+	// the page used last, else the next one with something on it
+	qboolean any = qfalse;
+	for ( int i = 0; i < WHEEL_PAGES && !any; i++ )
+	{
+		any = CG_WheelSetPage( ( wheel.lastPage + i ) % WHEEL_PAGES );
+	}
+	if ( !any )
+	{
+		return;	// no powers, items or weapons
+	}
+	if ( !cgi_MouseCapture( 2, NULL, NULL ) )
+	{
+		return;	// a menu is up
+	}
+	wheel.open = qtrue;
+	wheel.openTime = cgi_Milliseconds();
+}
+
+// +wheel: a quick tap holsters; holding past cg_wheelTapMs opens the wheel (0 = open at once)
+static qboolean	wheelKeyHeld;		// +wheel is down and hasn't been used up yet
+static qboolean	wheelKeyLong;		// held past the tap time (so its release isn't a tap)
+static int		wheelKeyTime;		// real ms when it went down
+
+void CG_WheelDown_f( void )
+{
+	if ( wheel.open || wheelKeyHeld )
+	{
+		return;
+	}
+	wheelKeyHeld = qtrue;
+	wheelKeyLong = qfalse;
+	wheelKeyTime = cgi_Milliseconds();
+	if ( cg_wheelTapMs.integer <= 0 )
+	{
+		wheelKeyLong = qtrue;
+		CG_WheelOpen();
+	}
+}
+
+void CG_WheelUp_f( void )
+{
+	const qboolean tap = (qboolean)( wheelKeyHeld && !wheelKeyLong );
+	wheelKeyHeld = qfalse;
+	if ( wheel.open )
+	{
+		CG_WheelClose( qtrue );
+	}
+	else if ( tap )
+	{
+		CG_Holster_f();
+	}
+}
+
+// every frame: open the wheel once +wheel has been held long enough
+static void CG_WheelHoldCheck( void )
+{
+	if ( wheelKeyHeld && !wheelKeyLong && cgi_Milliseconds() - wheelKeyTime >= cg_wheelTapMs.integer )
+	{
+		wheelKeyLong = qtrue;
+		CG_WheelOpen();
+	}
+}
+
+void CG_WheelNext_f( void )
+{
+	if ( !wheel.open )
+	{
+		return;
+	}
+	// Force <-> gear, skipping an empty page
+	for ( int i = 1; i < WHEEL_PAGES; i++ )
+	{
+		if ( CG_WheelSetPage( ( wheel.page + i ) % WHEEL_PAGES ) )
+		{
+			cgi_S_StartSound( NULL, 0, CHAN_AUTO, cgs.media.selectSound2 );
+			return;
+		}
+	}
+}
+
+// "wheelscroll 1" / "wheelscroll -1": the next or previous thing in the pie or slot under the cursor
+void CG_WheelScroll_f( void )
+{
+	if ( !wheel.open || wheel.hover < 0 )
+	{
+		return;
+	}
+	const int dir = ( atoi( CG_Argv( 1 ) ) < 0 ) ? -1 : 1;
+	int *pick;
+	int n;
+	if ( wheel.page == WHEEL_FORCE )
+	{
+		n = wheel.sideCount[wheel.hover];
+		pick = &wheel.sidePick[wheel.hover];
+	}
+	else
+	{
+		n = wheel.slotCount[wheel.hover];
+		pick = &wheel.slotPick[wheel.hover];
+	}
+	if ( n < 2 )
+	{
+		return;
+	}
+	*pick = ( *pick + dir + n ) % n;
+	cgi_S_StartSound( NULL, 0, CHAN_AUTO, cgs.media.selectSound2 );
+}
+
+// "wheeldrop" (the drop key while the wheel is open): drop the weapon or item under the
+// cursor and close the wheel. The game runs the drop when time starts again.
+void CG_WheelDrop_f( void )
+{
+	if ( !wheel.open || wheel.page != WHEEL_GEAR || wheel.hover < 0 )
+	{
+		return;
+	}
+	const int pick = CG_WheelCurrentPick();
+	if ( pick < 0 || ( pick < GEAR_ITEM && weaponData[pick].loadoutClass == WPCLASS_NONE ) )
+	{
+		return;	// the saber and fists don't drop this way
+	}
+	CG_WheelClose( qfalse );
+	cgi_SendConsoleCommand( ( pick >= GEAR_ITEM ) ? va( "dropitem %d\n", pick - GEAR_ITEM ) : va( "dropweapon %d\n", pick ) );
+}
+
+static const char *CG_WheelString( const char *key, const char *english );
+
+// the hovered pie's or slot's own name (cg_wheelSlot), e.g. "Light", "Pistol"
+static const char *gearSlotKey[GEAR_SLOTS] = { "SPMOD_WHEEL_SLOT_UNARMED", "SPMOD_WHEEL_SLOT_SABER", "SPMOD_WHEEL_SLOT_PISTOL",
+	"SPMOD_WHEEL_SLOT_MEDIUM", "SPMOD_WHEEL_SLOT_HEAVY", "SPMOD_WHEEL_SLOT_THROWABLE", "SPMOD_WHEEL_SLOT_ITEM", "SPMOD_WHEEL_SLOT_ITEM" };
+static const char *gearSlotEnglish[GEAR_SLOTS] = { "Unarmed", "Saber", "Pistol", "Medium", "Heavy", "Throwable", "Item", "Item" };
+static const char *CG_WheelSlotName( void )
+{
+	if ( wheel.hover < 0 )
+	{
+		return "";
+	}
+	return ( wheel.page == WHEEL_FORCE ) ? CG_WheelString( wheelSideKey[wheel.hover], wheelSideEnglish[wheel.hover] )
+		: CG_WheelString( gearSlotKey[wheel.hover], gearSlotEnglish[wheel.hover] );
+}
+
+// what's in it (cg_wheelName): the power, weapon or item, "Holster" on unarmed, or "Empty"
+static void CG_WheelPickName( char *out, int outSize )
+{
+	out[0] = 0;
+	const int pick = CG_WheelCurrentPick();
+	if ( pick < 0 )
+	{
+		Q_strncpyz( out, CG_WheelString( "SPMOD_WHEEL_EMPTY", "Empty" ), outSize );
+		return;
+	}
+	if ( wheel.page == WHEEL_FORCE )
+	{
+		cgi_SP_GetStringTextString( showPowersName[pick], out, outSize );
+		return;
+	}
+	if ( wheel.hover == GEAR_UNARMED )
+	{
+		Q_strncpyz( out, CG_WheelString( "SPMOD_WHEEL_UNARMED", "Holster weapon" ), outSize );
+		return;
+	}
+	gitem_t *item = ( pick >= GEAR_ITEM ) ? FindInventoryItemTag( pick - GEAR_ITEM ) : cg_weapons[pick].item;
+	if ( item && item->classname && item->classname[0] )
+	{
+		if ( !cgi_SP_GetStringTextString( va( "SP_INGAME_%s", item->classname ), out, outSize ) )
+		{
+			cgi_SP_GetStringTextString( va( "SPMOD_INGAME_%s", item->classname ), out, outSize );
+		}
+	}
+}
+
+/*
+Look: ui/wheel.menu, two menus, "wheelforce" and "wheelitems" (the gear page). Each frame the
+page's menu is painted (art, labels, the picked name through the cg_wheelName cvar), then the
+code draws the icons into these hidden placeholder items (visible 0), read by name:
+- pie_light, pie_neutral, pie_dark: where each pie's icon sits, its size and tint at rest
+- gear_unarmed, gear_saber, gear_pistol, gear_medium, gear_heavy, gear_throwable, gear_item1,
+  gear_item2: the same for the gear page's eight slots (gear_unarmed's background is its icon)
+- <slot>_on: optional, drawn while that slot is highlighted
+- gear_<slot>_count: optional, where that slot's count goes (top left), its colour, and its
+  height sets the text size
+- icon_hover: size and tint of the highlighted icon; icon_back: drawn behind it
+The cursor picks the slot whose icon is in the direction it points.
+Without the file, the built-in look is used.
+*/
+typedef struct
+{
+	qboolean	found;
+	float		x, y;		// centre, 640x480 units
+	float		w, h;
+	vec4_t		color;
+	qhandle_t	shader;
+} wheelSlot_t;
+
+
+static qboolean CG_WheelSlot( const char *menu, const char *item, wheelSlot_t *out )
+{
+	int x, y, w, h;
+	out->found = (qboolean)( cgi_UI_GetMenuItemInfo( menu, item, &x, &y, &w, &h, out->color, &out->shader ) != 0 );
+	if ( out->found )
+	{
+		out->w = (float)w;
+		out->h = (float)h;
+		out->x = x + w * 0.5f;
+		out->y = y + h * 0.5f;
+	}
+	return out->found;
+}
+
+// built-in look: a square of the given size, kept round on wide screens
+static void CG_WheelSlotDefault( wheelSlot_t *out, float x, float y, float size, float alpha )
+{
+	out->found = qtrue;
+	out->x = x;
+	out->y = y;
+	out->w = size * cgs.widthRatioCoef;
+	out->h = size;
+	VectorSet4( out->color, 1.0f, 1.0f, 1.0f, alpha );
+	out->shader = 0;
+}
+
+// a string from the strings files, or the English if it's missing
+static const char *CG_WheelString( const char *key, const char *english )
+{
+	static char buf[4][128];
+	static int n;
+	char *out = buf[n++ & 3];
+	if ( !cgi_SP_GetStringTextString( key, out, sizeof( buf[0] ) ) || !out[0] )
+	{
+		Q_strncpyz( out, english, sizeof( buf[0] ) );
+	}
+	return out;
+}
+
+// text centred on x
+static void CG_WheelText( float x, float y, const char *text, const float *color, float scale )
+{
+	if ( !text || !text[0] )
+	{
+		return;
+	}
+	const int w = cgi_R_Font_StrLenPixels( text, cgs.media.qhFontSmall, scale, cgs.widthRatioCoef );
+	cgi_R_Font_DrawString( (int)( x - w * 0.5f ), (int)y, text, color, cgs.media.qhFontSmall, -1, scale, cgs.widthRatioCoef );
+}
+
+// a slot's art centred on x, y: its shader, or a plain fill of its colour
+static void CG_WheelSlotArt( const wheelSlot_t *s, float x, float y, float fade )
+{
+	vec4_t c;
+	VectorCopy4( s->color, c );
+	c[3] *= fade;
+	if ( s->shader )
+	{
+		cgi_R_SetColor( c );
+		CG_DrawPic( x - s->w * 0.5f, y - s->h * 0.5f, s->w, s->h, s->shader );
+	}
+	else if ( c[3] > 0.0f )
+	{
+		CG_FillRect( x - s->w * 0.5f, y - s->h * 0.5f, s->w, s->h, c );
+	}
+}
+
+#define WHEEL_GROW_MS		90		// the highlighted icon grows to icon_hover's size over this
+
+// 0..1: how far the highlight has grown in (eased)
+static float CG_WheelGrow( void )
+{
+	float t = (float)( cgi_Milliseconds() - wheel.hoverTime ) / WHEEL_GROW_MS;
+	if ( t >= 1.0f )
+	{
+		return 1.0f;
+	}
+	if ( t <= 0.0f )
+	{
+		return 0.0f;
+	}
+	return t * t * ( 3.0f - 2.0f * t );
+}
+
+// one icon centred on x, y. At rest it's the plain "_na" icon (restIcon); highlighted it's the
+// game's outlined icon (litIcon), growing from rest to hover size with the back art behind it.
+// restIcon 0 (no "_na" art): the outlined icon is used at rest too.
+static void CG_WheelIcon( float x, float y, qhandle_t restIcon, qhandle_t litIcon, const wheelSlot_t *rest,
+	const wheelSlot_t *hover, const wheelSlot_t *back, qboolean lit, float fade )
+{
+	const qhandle_t icon = ( lit || !restIcon ) ? litIcon : restIcon;
+	const float g = lit ? CG_WheelGrow() : 0.0f;
+	const float w = rest->w + ( hover->w - rest->w ) * g;
+	const float h = rest->h + ( hover->h - rest->h ) * g;
+	vec4_t c;
+	for ( int i = 0; i < 4; i++ )
+	{
+		c[i] = rest->color[i] + ( hover->color[i] - rest->color[i] ) * g;
+	}
+	c[3] *= fade;
+
+	if ( lit && back->found )
+	{
+		wheelSlot_t b = *back;
+		b.color[3] *= g;
+		CG_WheelSlotArt( &b, x, y, fade );
+	}
+	cgi_R_SetColor( c );
+	CG_DrawPic( x - w * 0.5f, y - h * 0.5f, w, h, icon );
+}
+
+void CG_DrawWheel( void )
+{
+	CG_WheelHoldCheck();
+	if ( !wheel.open )
+	{
+		return;
+	}
+	int dx, dy;
+	if ( !CG_WheelAllowed() || !cgi_MouseCapture( 1, &dx, &dy ) )
+	{
+		CG_WheelClose( qfalse );	// a menu opened on top, or the player can't pick now
+		return;
+	}
+
+	const float cx = SCREEN_WIDTH * 0.5f;
+	const float cy = SCREEN_HEIGHT * 0.5f;
+	const float xs = cgs.widthRatioCoef;
+	const qboolean force = (qboolean)( wheel.page == WHEEL_FORCE );
+	const char *menuName = force ? "wheelforce" : "wheelitems";
+	void *menu = cgi_UI_GetMenuByName( menuName );
+
+	// the layout: from the menu, or built in. A page's slots: the Force page's three pies, or
+	// the gear page's eight slots, each with an optional _on highlight; gear slots also have an
+	// optional _count placeholder.
+	const int slotNum = force ? SIDE_COUNT : GEAR_SLOTS;
+	const char *const *slotItem = force ? wheelSideItem : gearSlotItem;
+	const int *slotFill = force ? wheel.sideCount : wheel.slotCount;
+	wheelSlot_t slot[GEAR_SLOTS], slotOn[GEAR_SLOTS], slotCnt[GEAR_SLOTS], iconHover, iconBack;
+	memset( slotOn, 0, sizeof( slotOn ) );
+	memset( slotCnt, 0, sizeof( slotCnt ) );
+	memset( &iconBack, 0, sizeof( iconBack ) );
+	for ( int s = 0; s < slotNum; s++ )
+	{
+		const float a = DEG2RAD( force ? wheelSideAngle[s] : s * 360.0f / GEAR_SLOTS );
+		if ( !menu || !CG_WheelSlot( menuName, slotItem[s], &slot[s] ) )
+		{
+			CG_WheelSlotDefault( &slot[s], cx + sinf( a ) * WHEEL_RADIUS * xs, cy - cosf( a ) * WHEEL_RADIUS, WHEEL_ICON, 0.7f );
+		}
+		if ( menu )
+		{
+			CG_WheelSlot( menuName, va( "%s_on", slotItem[s] ), &slotOn[s] );
+			if ( !force )
+			{
+				CG_WheelSlot( menuName, va( "%s_count", slotItem[s] ), &slotCnt[s] );
+			}
+		}
+	}
+	if ( !menu || !CG_WheelSlot( menuName, "icon_hover", &iconHover ) )
+	{
+		CG_WheelSlotDefault( &iconHover, cx, cy, WHEEL_ICON_HOVER, 1.0f );
+	}
+	if ( menu )
+	{
+		CG_WheelSlot( menuName, "icon_back", &iconBack );
+	}
+	else
+	{
+		// built-in look: the optional hover art, no box (the glow does the highlighting)
+		CG_WheelSlotDefault( &iconBack, cx, cy, WHEEL_ICON_HOVER + 10.0f, 1.0f );
+		iconBack.shader = wheelHoverShader;
+		if ( !wheelHoverShader )
+		{
+			iconBack.color[3] = 0.0f;
+		}
+	}
+	const vec4_t labelColor = { 0.6f, 0.8f, 1.0f, 1.0f };
+
+	// move the cursor (window pixels to virtual units, the same on both axes)
+	const float scale = cg_wheelSensitivity.value * ( cgs.glconfig.vidHeight > 0 ? (float)SCREEN_HEIGHT / cgs.glconfig.vidHeight : 1.0f );
+	wheel.aimX += dx * scale;
+	wheel.aimY += dy * scale;
+	const float len = sqrtf( wheel.aimX * wheel.aimX + wheel.aimY * wheel.aimY );
+	if ( len > WHEEL_CURSOR_MAX )
+	{
+		wheel.aimX *= WHEEL_CURSOR_MAX / len;
+		wheel.aimY *= WHEEL_CURSOR_MAX / len;
+	}
+
+	// what the cursor points at
+	if ( len > WHEEL_DEADZONE )
+	{
+		float angle = RAD2DEG( atan2f( wheel.aimX, -wheel.aimY ) );	// 0 = up, clockwise
+		if ( angle < 0 )
+		{
+			angle += 360.0f;
+		}
+		// the slot whose icon is closest to that direction (empty ones too: they show what goes there)
+		int pick = wheel.hover;
+		float best = 999.0f;
+		for ( int s = 0; s < slotNum; s++ )
+		{
+			float pa = RAD2DEG( atan2f( ( slot[s].x - cx ) / xs, -( slot[s].y - cy ) ) );
+			if ( pa < 0 )
+			{
+				pa += 360.0f;
+			}
+			float diff = fabsf( angle - pa );
+			if ( diff > 180.0f )
+			{
+				diff = 360.0f - diff;
+			}
+			if ( diff < best )
+			{
+				best = diff;
+				pick = s;
+			}
+		}
+		if ( pick != wheel.hover )
+		{
+			wheel.hover = pick;
+			wheel.hoverTime = cgi_Milliseconds();
+			cgi_S_StartSound( NULL, 0, CHAN_AUTO, wheelRoamSound ? wheelRoamSound : cgs.media.selectSound2 );
+		}
+	}
+
+	// the hovered slot's name and what's in it, for the menu's text items
+	static char lastName[256], lastSlot[128];
+	char name[256];
+	CG_WheelPickName( name, sizeof( name ) );
+	if ( strcmp( name, lastName ) )
+	{
+		Q_strncpyz( lastName, name, sizeof( lastName ) );
+		cgi_Cvar_Set( "cg_wheelName", name );
+	}
+	const char *slotName = CG_WheelSlotName();
+	if ( strcmp( slotName, lastSlot ) )
+	{
+		Q_strncpyz( lastSlot, slotName, sizeof( lastSlot ) );
+		cgi_Cvar_Set( "cg_wheelSlot", slotName );
+	}
+
+	float fade = 1.0f;
+	if ( menu )
+	{
+		cgi_UI_Menu_Paint( menu, qtrue );
+	}
+	else
+	{
+		// built-in look: fade in, dim the frozen world, the optional ring art
+		fade = (float)( cgi_Milliseconds() - wheel.openTime ) / WHEEL_FADE_MS;
+		if ( fade > 1.0f )
+		{
+			fade = 1.0f;
+		}
+		const vec4_t dim = { 0.0f, 0.0f, 0.0f, 0.45f * fade };
+		CG_FillRect( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, dim );
+		if ( wheelBgShader )
+		{
+			const float size = ( WHEEL_RADIUS + WHEEL_ICON_HOVER ) * 2.0f;
+			const vec4_t white = { 1.0f, 1.0f, 1.0f, fade };
+			cgi_R_SetColor( white );
+			CG_DrawPic( cx - size * 0.5f * xs, cy - size * 0.5f, size * xs, size, wheelBgShader );
+		}
+	}
+	for ( int s = 0; s < slotNum; s++ )
+	{
+		const qboolean lit = (qboolean)( s == wheel.hover );
+		if ( lit && slotOn[s].found )
+		{
+			CG_WheelSlotArt( &slotOn[s], slotOn[s].x, slotOn[s].y, fade );
+		}
+		if ( !slotFill[s] )
+		{
+			// empty: no icon (the menu's own art for the slot still shows); highlighted, it gets
+			// the hover backing and an outline in the glow colour, growing in like an icon
+			if ( lit )
+			{
+				const float g = CG_WheelGrow();
+				if ( iconBack.found )
+				{
+					wheelSlot_t b = iconBack;
+					b.color[3] *= g;
+					CG_WheelSlotArt( &b, slot[s].x, slot[s].y, fade );
+				}
+				const float w = slot[s].w + ( iconHover.w - slot[s].w ) * g;
+				const float h = slot[s].h + ( iconHover.h - slot[s].h ) * g;
+				const vec4_t oc = { labelColor[0], labelColor[1], labelColor[2], 0.8f * g * fade };
+				CG_DrawRect( slot[s].x - w * 0.5f, slot[s].y - h * 0.5f, w, h, 1.0f, oc );
+			}
+			continue;
+		}
+		const float x = slot[s].x, y = slot[s].y;
+
+		if ( force )
+		{
+			const int pick = wheel.side[s][wheel.sidePick[s]];
+			const int p = showPowers[pick];
+			CG_WheelIcon( x, y, force_icons_na[p], force_icons[p], &slot[s], &iconHover, &iconBack, lit, fade );
+			if ( !menu )
+			{
+				// the pie's name, on the inside
+				const float lx = cx + ( x - cx ) * ( WHEEL_RADIUS - 40.0f ) / WHEEL_RADIUS;
+				const float ly = cy + ( y - cy ) * ( WHEEL_RADIUS - 40.0f ) / WHEEL_RADIUS - 6.0f;
+				const vec4_t c = { labelColor[0], labelColor[1], labelColor[2], fade };
+				CG_WheelText( lx, ly, CG_WheelString( wheelSideKey[s], wheelSideEnglish[s] ), c, 0.5f );
+			}
+			continue;
+		}
+
+		// gear: the plain "_na" icon at rest, the outlined one highlighted (unarmed: its
+		// placeholder's background if set, else the fists icons)
+		const int entry = CG_GearPick( s );
+		const qboolean isItem = (qboolean)( entry >= GEAR_ITEM );
+		qhandle_t icon, iconRest;
+		if ( s == GEAR_UNARMED && slot[s].shader )
+		{
+			icon = iconRest = slot[s].shader;
+		}
+		else if ( isItem )
+		{
+			icon = inv_icons[entry - GEAR_ITEM];
+			iconRest = inv_icons_na[entry - GEAR_ITEM];
+		}
+		else
+		{
+			const int w = ( s == GEAR_UNARMED ) ? WP_MELEE : entry;
+			CG_RegisterWeapon( w );
+			icon = cg_weapons[w].weaponIcon;
+			iconRest = cg_weapons[w].weaponIconNoAmmo;
+		}
+		if ( icon )
+		{
+			CG_WheelIcon( x, y, iconRest, icon, &slot[s], &iconHover, &iconBack, lit, fade );
+		}
+
+		// how many you carry: items, or ammo (none for the saber, fists and the like)
+		int count = -1;
+		if ( isItem )
+		{
+			count = cg.snap->ps.inventory[entry - GEAR_ITEM];
+		}
+		else if ( entry > WP_NONE && weaponData[entry].ammoIndex != AMMO_NONE )
+		{
+			count = cg.snap->ps.ammo[weaponData[entry].ammoIndex];
+		}
+		if ( count >= 0 )
+		{
+			// at the slot's _count placeholder (top left, colour, height = text size), or the icon's lower right
+			float tx = x + slot[s].w * 0.3f, ty = y + slot[s].h * 0.2f, ts = 0.6f;
+			vec4_t tc;
+			VectorCopy4( labelColor, tc );
+			if ( slotCnt[s].found )
+			{
+				tx = slotCnt[s].x - slotCnt[s].w * 0.5f;
+				ty = slotCnt[s].y - slotCnt[s].h * 0.5f;
+				const int fh = cgi_R_Font_HeightPixels( cgs.media.qhFontSmall, 1.0f );
+				ts = ( fh > 0 ) ? slotCnt[s].h / fh : 0.6f;
+				VectorCopy4( slotCnt[s].color, tc );
+			}
+			tc[3] *= fade;
+			cgi_R_Font_DrawString( (int)tx, (int)ty, va( "%d", count ), tc, cgs.media.qhFontSmall, -1, ts, xs );
+		}
+
+		// a slot with more than one thing in it: dots under the icon, the current one lit
+		const int n = wheel.slotCount[s];
+		if ( n > 1 )
+		{
+			const float dot = 3.0f, gap = 5.0f;
+			const float dy = y + slot[s].h * 0.5f + 4.0f;
+			for ( int k = 0; k < n; k++ )
+			{
+				const float dx = x + ( k - ( n - 1 ) * 0.5f ) * gap * xs;
+				const vec4_t c = { 1.0f, 1.0f, 1.0f, ( k == wheel.slotPick[s] ? 0.9f : 0.3f ) * fade };
+				CG_FillRect( dx - dot * 0.5f * xs, dy, dot * xs, dot, c );
+			}
+		}
+	}
+	cgi_R_SetColor( NULL );
+
+	if ( !menu )
+	{
+		// page title, the picked name and the hint in the middle
+		const vec4_t titleColor = { labelColor[0], labelColor[1], labelColor[2], fade };
+		const vec4_t nameColor = { 1.0f, 1.0f, 1.0f, fade };
+		const vec4_t hintColor = { 0.7f, 0.7f, 0.7f, 0.8f * fade };
+		// both page names, the current one lit; then the slot, what's in it, and the hint
+		const vec4_t offColor = { 0.5f, 0.5f, 0.5f, 0.6f * fade };
+		CG_WheelText( cx - 30.0f * xs, cy - 40, CG_WheelString( "SPMOD_WHEEL_FORCE", "FORCE" ), force ? titleColor : offColor, 0.7f );
+		CG_WheelText( cx + 30.0f * xs, cy - 40, CG_WheelString( "SPMOD_WHEEL_ITEMS", "GEAR" ), force ? offColor : titleColor, 0.7f );
+		const char *hint = force ? CG_WheelString( "SPMOD_WHEEL_HINT_FORCE", "Q / E: power    R: gear" )
+			: CG_WheelString( "SPMOD_WHEEL_HINT_ITEMS", "Q / E: switch    Drop: drop    R: Force" );
+		CG_WheelText( cx, cy - 22, slotName, titleColor, 0.5f );
+		CG_WheelText( cx, cy - 8, name, nameColor, 0.8f );
+		CG_WheelText( cx, cy + 14, hint, hintColor, 0.5f );
+	}
+}
+
+/*
+===============================================================================
+JKEnhanced 4C: gadget bar
+
+Always on screen with the HUD: the selected Force power, the selected item and the grenade the
+quick throw would use, with counts and the throw's cooldown.
+Look: ui/gadgets.menu, menu "gadgets". The menu is painted (frames, labels), then the code draws
+into these hidden placeholders (visible 0), read by name:
+- power, item, grenade: icon position, size and tint (alpha = brightness)
+- item_count, grenade_count: the count's position and colour; its height sets the text size
+- grenade_cool: drawn over the grenade icon while the throw cools down, shrinking away
+  (its background, or a plain fill of its forecolor)
+- power_off: tint of the power icon when there isn't enough Force for it (forecolor only)
+Without the file, a built-in row sits above the right-hand HUD.
+===============================================================================
+*/
+extern int G_QuickThrowWeapon( const gentity_t *ent );
+extern int quickThrowReadyTime, quickThrowStartTime;
+extern int forcePowerNeeded[NUM_FORCE_POWERS];
+
+#define GADGET_ICON		22.0f	// built-in look, 480-line units
+
+// a count drawn at the top left of its placeholder, sized to its height
+static void CG_GadgetCount( const wheelSlot_t *s, int n )
+{
+	const int fh = cgi_R_Font_HeightPixels( cgs.media.qhFontSmall, 1.0f );
+	const float scale = ( fh > 0 ) ? s->h / fh : 0.5f;
+	cgi_R_Font_DrawString( (int)( s->x - s->w * 0.5f ), (int)( s->y - s->h * 0.5f ), va( "%d", n ),
+		s->color, cgs.media.qhFontSmall, -1, scale, cgs.widthRatioCoef );
+}
+
+void CG_DrawGadgets( void )
+{
+	if ( wheel.open || !cg.snap || in_camera || cg.snap->ps.stats[STAT_HEALTH] <= 0 || !cg_drawHUD.integer )
+	{
+		return;
+	}
+	if ( cg.snap->ps.viewEntity > 0 && cg.snap->ps.viewEntity < ENTITYNUM_WORLD )
+	{
+		return;	// controlling a droid or a turret
+	}
+
+	// what to show
+	int power = -1;
+	if ( cg.forcepowerSelect >= 0 && cg.forcepowerSelect < MAX_SHOWPOWERS && ForcePower_Valid( cg.forcepowerSelect )
+		&& force_icons[showPowers[cg.forcepowerSelect]] )
+	{
+		power = showPowers[cg.forcepowerSelect];
+	}
+	int item = -1;
+	if ( cg.inventorySelect >= 0 && cg.inventorySelect < INV_MAX && CG_InventorySelectable( cg.inventorySelect )
+		&& inv_icons[cg.inventorySelect] )
+	{
+		item = cg.inventorySelect;
+	}
+	const int grenade = G_QuickThrowWeapon( &g_entities[0] );
+	if ( grenade != WP_NONE )
+	{
+		CG_RegisterWeapon( grenade );
+	}
+	if ( power < 0 && item < 0 && grenade == WP_NONE )
+	{
+		return;
+	}
+
+	// the layout: from the menu, or built in (a row above the right-hand HUD)
+	void *menu = cgi_UI_GetMenuByName( "gadgets" );
+	wheelSlot_t sPower, sItem, sGrenade, sItemCount, sGrenadeCount, sCool, sPowerOff;
+	memset( &sCool, 0, sizeof( sCool ) );
+	memset( &sPowerOff, 0, sizeof( sPowerOff ) );
+	const float xs = cgs.widthRatioCoef;
+	const float y = 352.0f;
+	const float step = ( GADGET_ICON + 6.0f ) * xs;
+	const float x0 = SCREEN_WIDTH - 14.0f * xs - GADGET_ICON * 0.5f * xs;
+	if ( !menu || !CG_WheelSlot( "gadgets", "grenade", &sGrenade ) )	CG_WheelSlotDefault( &sGrenade, x0, y, GADGET_ICON, 0.9f );
+	if ( !menu || !CG_WheelSlot( "gadgets", "item", &sItem ) )			CG_WheelSlotDefault( &sItem, x0 - step, y, GADGET_ICON, 0.9f );
+	if ( !menu || !CG_WheelSlot( "gadgets", "power", &sPower ) )		CG_WheelSlotDefault( &sPower, x0 - step * 2, y, GADGET_ICON, 0.9f );
+	if ( !menu || !CG_WheelSlot( "gadgets", "item_count", &sItemCount ) )
+	{
+		CG_WheelSlotDefault( &sItemCount, sItem.x + 7.0f * xs, sItem.y + 9.0f, 8.0f, 1.0f );
+		VectorSet4( sItemCount.color, 0.6f, 0.8f, 1.0f, 1.0f );
+	}
+	if ( !menu || !CG_WheelSlot( "gadgets", "grenade_count", &sGrenadeCount ) )
+	{
+		CG_WheelSlotDefault( &sGrenadeCount, sGrenade.x + 7.0f * xs, sGrenade.y + 9.0f, 8.0f, 1.0f );
+		VectorSet4( sGrenadeCount.color, 0.6f, 0.8f, 1.0f, 1.0f );
+	}
+	if ( !menu || !CG_WheelSlot( "gadgets", "grenade_cool", &sCool ) )
+	{
+		CG_WheelSlotDefault( &sCool, sGrenade.x, sGrenade.y, GADGET_ICON, 0.6f );
+		VectorSet4( sCool.color, 0.0f, 0.0f, 0.0f, 0.6f );
+	}
+	if ( !menu || !CG_WheelSlot( "gadgets", "power_off", &sPowerOff ) )
+	{
+		VectorSet4( sPowerOff.color, 0.5f, 0.5f, 0.5f, 0.45f );
+	}
+
+	if ( menu )
+	{
+		cgi_UI_Menu_Paint( menu, qtrue );
+	}
+
+	// Force power: dimmed when there isn't enough Force to use it
+	if ( power >= 0 )
+	{
+		const qboolean afford = (qboolean)( cg.snap->ps.forcePower >= forcePowerNeeded[power] );
+		cgi_R_SetColor( afford ? sPower.color : sPowerOff.color );
+		CG_DrawPic( sPower.x - sPower.w * 0.5f, sPower.y - sPower.h * 0.5f, sPower.w, sPower.h, force_icons[power] );
+	}
+
+	// item and how many
+	if ( item >= 0 )
+	{
+		cgi_R_SetColor( sItem.color );
+		CG_DrawPic( sItem.x - sItem.w * 0.5f, sItem.y - sItem.h * 0.5f, sItem.w, sItem.h, inv_icons[item] );
+		CG_GadgetCount( &sItemCount, cg.snap->ps.inventory[item] );
+	}
+
+	// grenade, how many, and the cooldown shrinking away from the top
+	if ( grenade != WP_NONE && cg_weapons[grenade].weaponIcon )
+	{
+		cgi_R_SetColor( sGrenade.color );
+		CG_DrawPic( sGrenade.x - sGrenade.w * 0.5f, sGrenade.y - sGrenade.h * 0.5f, sGrenade.w, sGrenade.h, cg_weapons[grenade].weaponIcon );
+		CG_GadgetCount( &sGrenadeCount, cg.snap->ps.ammo[weaponData[grenade].ammoIndex] );
+		const int span = quickThrowReadyTime - quickThrowStartTime;
+		if ( span > 0 && level.time < quickThrowReadyTime && level.time >= quickThrowStartTime )
+		{
+			const float left = (float)( quickThrowReadyTime - level.time ) / span;
+			wheelSlot_t c = sCool;
+			c.h = sCool.h * left;
+			c.y = sCool.y + ( sCool.h - c.h ) * 0.5f;	// stays anchored to the bottom
+			CG_WheelSlotArt( &c, c.x, c.y, 1.0f );
+		}
+	}
+	cgi_R_SetColor( NULL );
 }
 
 /*

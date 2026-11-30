@@ -89,6 +89,26 @@ qboolean G_InventorySelectable( int index,gentity_t *other)
 
 extern qboolean INV_GoodieKeyGive( gentity_t *target );
 extern qboolean INV_SecurityKeyGive( gentity_t *target, const char *keyname );
+// JKEnhanced 4C: does the player already carry g_maxItemKinds different items?
+extern cvar_t *g_maxItemKinds;
+qboolean G_ItemKindsFull( const playerState_t *ps )
+{
+	const int limit = g_maxItemKinds ? g_maxItemKinds->integer : 2;
+	if ( limit <= 0 )
+	{
+		return qfalse;
+	}
+	int kinds = 0;
+	for ( int i = INV_ELECTROBINOCULARS; i <= INV_SENTRY; i++ )
+	{
+		if ( ps->inventory[i] > 0 )
+		{
+			kinds++;
+		}
+	}
+	return (qboolean)( kinds >= limit );
+}
+
 int Pickup_Holdable( gentity_t *ent, gentity_t *other )
 {
 	int		i,original;
@@ -109,7 +129,9 @@ int Pickup_Holdable( gentity_t *ent, gentity_t *other )
 	}
 	else
 	{// Picking up a normal item?
-		other->client->ps.inventory[ent->item->giTag]++;
+		// JKEnhanced 4C: a stack dropped from the wheel gives them all back (up to the usual 5)
+		const int n = ( ( ent->flags & FL_DROPPED_ITEM ) && ent->count > 0 ) ? ent->count : 1;
+		other->client->ps.inventory[ent->item->giTag] = Q_min( 5, other->client->ps.inventory[ent->item->giTag] + n );
 	}
 	// Got a security key
 
@@ -920,6 +942,15 @@ void Touch_Item (gentity_t *ent, gentity_t *other, trace_t *trace) {
 
 	// the same pickup rules are used for client side and server side
 	if ( !BG_CanItemBeGrabbed( &ent->s, &other->client->ps ) ) {
+		// JKEnhanced 4C: say why an item was left behind (not every frame you stand on it)
+		static int nextFullMsg = 0;
+		if ( other->s.number == 0 && ent->item->giType == IT_HOLDABLE && ent->item->giTag >= INV_ELECTROBINOCULARS
+			&& ent->item->giTag <= INV_SENTRY && !other->client->ps.inventory[ent->item->giTag]
+			&& G_ItemKindsFull( &other->client->ps ) && level.time > nextFullMsg )
+		{
+			gi.SendServerCommand( 0, "cp @SPMOD_ITEMS_FULL" );
+			nextFullMsg = level.time + 3000;
+		}
 		return;
 	}
 
@@ -944,6 +975,13 @@ void Touch_Item (gentity_t *ent, gentity_t *other, trace_t *trace) {
 		//weapons of any type can't be instantly re-picked-up by whoever just dropped them)
 		if ( ent->delay > level.time )
 		{//just picked it up/dropped, don't pick up again right away
+			return;
+		}
+	}
+	else if ( ent->item->giType == IT_HOLDABLE && ( ent->flags & FL_DROPPED_ITEM ) && ent->activator == other )
+	{// JKEnhanced 4C: an item you dropped isn't walked straight back into: after a moment, hold Use on it
+		if ( ent->delay > level.time || !( other->client->usercmd.buttons & BUTTON_USE ) )
+		{
 			return;
 		}
 	}

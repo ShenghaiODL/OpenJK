@@ -92,6 +92,9 @@ typedef struct {
 
 	int			mouseDx[2], mouseDy[2];	// added to by mouse events
 	int			mouseIndex;
+	qboolean	wheelCapture;		// JKEnhanced: the cgame wheel has the mouse (CG_MOUSECAPTURE)
+	qboolean	wheelPaused;		// we paused the game for it, so we unpause it
+	int			wheelDx, wheelDy;	// mouse movement since cgame last asked
 	int			joystickAxis[MAX_JOYSTICK_AXIS];	// set by joystick events
 
 	int			cgameUserCmdValue;	// current weapon to add to usercmd_t
@@ -344,6 +347,9 @@ void IN_CenterView (void);
 
 float CL_KeyState (kbutton_t *key);
 const char *Key_KeynumToString( int keynum/*, qboolean bTranslate*/ ); //note: translate is only called for menu display not configs
+enum { WHEELKEY_PAGE, WHEELKEY_PREV, WHEELKEY_NEXT, WHEELKEY_COUNT };
+int CL_WheelKey( int which );			// JKEnhanced 4C: the open wheel's keys (WHEELKEY_*)
+void CL_WheelKeyNames( void );			// JKEnhanced 4C: key names for the wheel's hint
 
 //
 // cl_parse.c

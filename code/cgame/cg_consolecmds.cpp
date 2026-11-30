@@ -35,6 +35,12 @@ void CG_NextInventory_f( void );
 void CG_PrevInventory_f( void );
 void CG_NextForcePower_f( void );
 void CG_PrevForcePower_f( void );
+void CG_WheelDown_f( void );
+void CG_WheelUp_f( void );
+void CG_WheelNext_f( void );
+void CG_WheelScroll_f( void );
+void CG_WheelDrop_f( void );
+void CG_Holster_f( void );
 
 /*
 =================
@@ -301,6 +307,8 @@ int cmdcmp( const void *a, const void *b ) {
 
 /* This array MUST be sorted correctly by alphabetical name field */
 static consoleCommand_t	commands[] = {
+	{ "+wheel",				CG_WheelDown_f },	// JKEnhanced 4C: hold to open the wheel, release to pick
+	{ "-wheel",				CG_WheelUp_f },
 	{ "cam_disable",		CMD_CGCam_Disable },	//gets out of camera mode for debuggin
 	{ "cam_enable",			CGCam_Enable },	//gets into camera mode for precise camera placement
 	{ "dpforcenext",		CG_DPNextForcePower_f },
@@ -336,6 +344,10 @@ static consoleCommand_t	commands[] = {
 	{ "weapon",				CG_Weapon_f },
 	{ "weaponslot",			CG_WeaponSlot_f },
 	{ "weapprev",			CG_PrevWeapon_f },
+	{ "wheeldrop",			CG_WheelDrop_f },	// JKEnhanced 4C: drop what the open wheel points at
+	{ "holster",			CG_Holster_f },		// JKEnhanced 4C: put the weapon away (fists, or empty hands)
+	{ "wheelnext",			CG_WheelNext_f },	// JKEnhanced 4C: switch the open wheel between Force and gear
+	{ "wheelscroll",		CG_WheelScroll_f },	// JKEnhanced 4C: next / previous power in the pie (1 / -1)
 	{ "writecam",			CG_WriteCam_f },
 	{ "zoom",				CG_ToggleBinoculars },
 };
@@ -420,6 +432,8 @@ static const char *gcmds[] = {
 	"use_lightamp_goggles",
 	"use_seeker",
 	"use_sentry",
+	"quickthrow",			// JKEnhanced 4C: throw a grenade without switching weapon
+	"dropitem",				// JKEnhanced 4C: dropitem <INV_*>, from the wheel
 	"viewobjective"
 };
 static const size_t numgcmds = ARRAY_LEN( gcmds );

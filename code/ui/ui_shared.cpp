@@ -4053,6 +4053,13 @@ ItemParse_autowrapped
 	auto wrapped
 ===============
 */
+// JKEnhanced: "textfit": text wider than the item's box is drawn smaller so it fits inside it
+qboolean ItemParse_textfit( itemDef_t *item )
+{
+	item->window.flags |= WINDOW_TEXTFIT;
+	return qtrue;
+}
+
 qboolean ItemParse_autowrapped( itemDef_t *item)
 {
 	item->window.flags |= WINDOW_AUTOWRAPPED;
@@ -5968,6 +5975,7 @@ keywordHash_t itemParseKeywords[] = {
 	{"isSaber",			ItemParse_isSaber,			},
 	{"isSaber2",		ItemParse_isSaber2,			},
 	{"autowrapped",		ItemParse_autowrapped,		},
+	{"textfit",			ItemParse_textfit,			},	// JKEnhanced
 	{"backcolor",		ItemParse_backcolor,		},
 	{"background",		ItemParse_background,		},
 	{"border",			ItemParse_border,			},
@@ -6592,6 +6600,7 @@ static const char *g_bindCommands[] = {
 	"+use",
 	"+useforce",
 	"+walk",					// JKEnhanced: hold to walk (quieter for stealth); was bindable only by console
+	"+wheel",					// JKEnhanced: hold for the Force/item wheel
 	"centerview",
 	"cg_thirdperson !",
 	"datapad",
@@ -6646,6 +6655,8 @@ static const char *g_bindCommands[] = {
 	"use_lightamp_goggles",
 	"use_seeker",
 	"use_sentry",
+	"quickthrow",				// JKEnhanced: throw a grenade without switching weapon
+	"holster",					// JKEnhanced: put the weapon away
 	"weapnext",
 	"weapon 0",
 	"weapon 1",
@@ -7599,6 +7610,9 @@ void Item_SetTextExtents(itemDef_t *item, int *width, int *height, const char *t
 	// keeps us from computing the widths and heights more than once
 	if (*width == 0 ||
 		(item->type == ITEM_TYPE_OWNERDRAW && item->textalignment == ITEM_ALIGN_CENTER) ||
+		(!item->text && item->cvar) ||	// JKEnhanced: text shown from a cvar can change, so measure it again
+		(item->window.flags & WINDOW_TEXTFIT) ||	// JKEnhanced: its scale can change with the text
+
 		HasStringLanguageChanged (item))
 	{
 		int originalWidth;
@@ -7779,6 +7793,67 @@ void Item_Text_Wrapped_Paint(itemDef_t *item)
 Menu_Paint
 =================
 */
+// JKEnhanced textfit: split text at spaces into lines no wider than room at this scale.
+// Returns the number of lines, or 0 when one word alone is too wide or it needs too many lines.
+#define TEXTFIT_MAX_LINES	4
+static int Item_TextFitWrap( const char *text, float scale, int font, float room, char lines[TEXTFIT_MAX_LINES][256] )
+{
+	int n = 0;
+	char cur[256] = "";
+	const char *p = text;
+	while ( *p )
+	{
+		while ( *p == ' ' )
+		{
+			p++;
+		}
+		if ( !*p )
+		{
+			break;
+		}
+		char word[256];
+		int len = 0;
+		while ( *p && *p != ' ' && len < 255 )
+		{
+			word[len++] = *p++;
+		}
+		word[len] = 0;
+		char trial[512];
+		if ( cur[0] )
+		{
+			Com_sprintf( trial, sizeof( trial ), "%s %s", cur, word );
+		}
+		else
+		{
+			Q_strncpyz( trial, word, sizeof( trial ) );
+		}
+		if ( DC->textWidth( trial, scale, font ) <= room )
+		{
+			Q_strncpyz( cur, trial, sizeof( cur ) );
+			continue;
+		}
+		if ( !cur[0] || n >= TEXTFIT_MAX_LINES )
+		{
+			return 0;	// a single word too wide, or out of lines
+		}
+		Q_strncpyz( lines[n++], cur, 256 );
+		Q_strncpyz( cur, word, sizeof( cur ) );
+		if ( DC->textWidth( cur, scale, font ) > room )
+		{
+			return 0;
+		}
+	}
+	if ( cur[0] )
+	{
+		if ( n >= TEXTFIT_MAX_LINES )
+		{
+			return 0;
+		}
+		Q_strncpyz( lines[n++], cur, 256 );
+	}
+	return n;
+}
+
 void Item_Text_Paint(itemDef_t *item)
 {
 	char text[1024];
@@ -7826,16 +7901,78 @@ void Item_Text_Paint(itemDef_t *item)
 	}
 #endif
 
+	// JKEnhanced: textfit - too wide for the box: wrap it onto more lines if the box is tall
+	// enough, and only shrink it (wrapping again) when it still doesn't fit
+	const float fullScale = item->textscale;
+	float fitDY = 0.0f;
+	if ( (item->window.flags & WINDOW_TEXTFIT) && *textPtr && item->window.rect.w > 0 )
+	{
+		const float border = item->window.border ? item->window.borderSize : 0.0f;
+		const float room = item->window.rect.w - 2.0f * border;
+		const float roomH = item->window.rect.h - 2.0f * border;
+		const float w = (float)DC->textWidth( textPtr, fullScale, item->font );
+		if ( w > room && room > 0.0f )
+		{
+			char lines[TEXTFIT_MAX_LINES][256];
+			int n = 0;
+			float s = fullScale, lineH = 0.0f;
+			qboolean fits = qfalse;
+			for ( int step = 0; step < 24 && !fits; step++ )
+			{
+				n = Item_TextFitWrap( textPtr, s, item->font, room, lines );
+				lineH = DC->textHeight( "Ay", s, item->font ) * 1.1f;
+				fits = (qboolean)( n == 1 || ( n > 1 && n * lineH <= roomH ) );
+				if ( !fits )
+				{
+					s *= 0.92f;
+				}
+			}
+			if ( !fits )
+			{
+				n = 0;	// nothing worked: the plain shrink below
+			}
+			if ( n > 1 )
+			{
+				// several lines: the block centred in the box, each line aligned like the item
+				Item_SetTextExtents( item, &width, &height, textPtr );
+				Item_TextColor( item, &color );
+				const float baseX = item->window.rect.x + border + item->textalignx;
+				float y = item->window.rect.y + border + ( roomH - n * lineH ) * 0.5f;
+				for ( int i = 0; i < n; i++, y += lineH )
+				{
+					const float lw = (float)DC->textWidth( lines[i], s, item->font );
+					float x = baseX;
+					if ( item->textalignment == ITEM_ALIGN_CENTER )
+					{
+						x -= lw * 0.5f;
+					}
+					else if ( item->textalignment == ITEM_ALIGN_RIGHT )
+					{
+						x -= lw;
+					}
+					DC->drawText( x, y, s, color, lines[i], 0, item->textStyle, item->font );
+				}
+				return;
+			}
+			// one line (or wrapping can't help): shrink it to the width, on the same line
+			const float h = (float)DC->textHeight( textPtr, fullScale, item->font );
+			item->textscale = ( n == 1 ) ? s : fullScale * room / w;
+			fitDY = ( h - (float)DC->textHeight( textPtr, item->textscale, item->font ) ) * 0.5f;
+		}
+	}
+
 	// this needs to go here as it sets extents for cvar types as well
 	Item_SetTextExtents(item, &width, &height, textPtr);
 
 	if (*textPtr == '\0')
 	{
+		item->textscale = fullScale;
 		return;
 	}
 
 	Item_TextColor(item, &color);
-	DC->drawText(item->textRect.x, item->textRect.y, item->textscale, color, textPtr, 0, item->textStyle, item->font);
+	DC->drawText(item->textRect.x, item->textRect.y + fitDY, item->textscale, color, textPtr, 0, item->textStyle, item->font);
+	item->textscale = fullScale;
 
 	if (item->text2)	// Is there a second line of text?
 	{

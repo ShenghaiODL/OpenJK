@@ -5060,6 +5060,9 @@ static void CG_Draw2D( void )
 
 		CG_DrawForceSelect();
 
+		extern void CG_DrawGadgets( void );	// JKEnhanced 4C
+		CG_DrawGadgets();
+
 		CG_DrawPickupItem();
 
 		CG_UseIcon();
@@ -5340,6 +5343,10 @@ void CG_DrawActive( stereoFrame_t stereoView ) {
 
 	// draw status bar and other floating elements
 	CG_Draw2D();
+
+	// JKEnhanced 4C: the wheel goes on top of everything (and still draws with cg_draw2D 0)
+	extern void CG_DrawWheel( void );
+	CG_DrawWheel();
 
 }
 

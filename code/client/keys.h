@@ -27,6 +27,7 @@ typedef struct qkey_s {
 	qboolean	down;
 	int			repeats;		// if > 1, it is autorepeating
 	char		*binding;
+	qboolean	wheelTaken;		// JKEnhanced: the wheel used this press, so skip the release
 } qkey_t;
 
 typedef struct keyGlobals_s {

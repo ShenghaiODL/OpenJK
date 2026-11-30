@@ -221,6 +221,8 @@ Ghoul2 Insert End
 
 	CG_OPENJK_MENU_PAINT,
 	CG_OPENJK_GETMENU_BYNAME,
+
+	CG_MOUSECAPTURE,	// JKEnhanced 4C: the wheel takes the mouse and pauses the game
 } cgameImport_t;
 
 #ifdef JK2_MODE

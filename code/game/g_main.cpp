@@ -193,6 +193,7 @@ cvar_t	*g_numEntities;
 cvar_t	*g_saberAutoBlocking;
 cvar_t	*g_perfectParryWindow;
 cvar_t	*g_perfectParryCooldownSaber;
+cvar_t	*g_maxItemKinds;	// JKEnhanced 4C: how many different items the player can carry (0 = no limit)
 cvar_t	*g_perfectParryCooldownMissile;
 cvar_t	*g_forceStaggerLockoutScale;
 cvar_t	*g_heavyAttackCooldown;
@@ -785,6 +786,7 @@ void G_InitCvars( void ) {
 
 	g_saberAutoBlocking = gi.cvar( "g_saberAutoBlocking", "0", CVAR_CHEAT );//must press +block button to do any blocking
 	g_perfectParryWindow = gi.cvar( "g_perfectParryWindow", "200", CVAR_ARCHIVE );//ms after pressing block that counts as a perfect parry
+	g_maxItemKinds = gi.cvar( "g_maxItemKinds", "2", CVAR_ARCHIVE );	// JKEnhanced 4C: different items the player can carry (0 = no limit)
 	g_perfectParryCooldownSaber = gi.cvar( "g_perfectParryCooldownSaber", "1000", CVAR_ARCHIVE );//ms before a new perfect-parry window is granted after pressing block with no nearby missile threat (reset on a successful perfect parry)
 	g_perfectParryCooldownMissile = gi.cvar( "g_perfectParryCooldownMissile", "150", CVAR_ARCHIVE );//same, but used when a live blockable missile is nearby -- blasters fire much faster than sabers swing, so this needs to be much shorter
 	g_forceStaggerLockoutScale = gi.cvar( "g_forceStaggerLockoutScale", "0.6", CVAR_ARCHIVE );//when a push/pull/repulse/grip actually staggers someone, scale the caster's own follow-up attack lockout by this much of the victim's recovery time, so they can't just walk up and get free hits

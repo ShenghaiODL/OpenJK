@@ -295,6 +295,7 @@ void UI_InitMemory( void );
 //JLF MPMOVED
 #define WINDOW_INTRANSITIONMODEL	0x04000000	// delayed script waiting to run
 #define WINDOW_IGNORE_ESCAPE	0x08000000	// ignore normal closeall menus escape functionality
+#define WINDOW_TEXTFIT			0x10000000	// JKEnhanced: text too wide for the item is drawn smaller to fit
 
 typedef struct {
 	float		x;							// horiz position

@@ -628,3 +628,9 @@ void cgi_UI_Menu_Paint( void *menu, qboolean force )
 {
 	Q_syscall( CG_OPENJK_MENU_PAINT, menu, force );
 }
+
+// JKEnhanced 4C: 2 = start (pauses the game), 1 = keep going, 0 = stop. Returns 1 while held.
+int cgi_MouseCapture( int mode, int *dx, int *dy )
+{
+	return Q_syscall( CG_MOUSECAPTURE, mode, dx, dy );
+}

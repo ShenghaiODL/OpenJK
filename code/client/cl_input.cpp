@@ -466,6 +466,11 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 		}
 		_UI_MouseEvent( dx, dy );
 	}
+	else if ( cl.wheelCapture ) {
+		// JKEnhanced: the wheel is open, so the mouse moves its cursor, not the view
+		cl.wheelDx += dx;
+		cl.wheelDy += dy;
+	}
 	else {
 		cl.mouseDx[cl.mouseIndex] += dx;
 		cl.mouseDy[cl.mouseIndex] += dy;

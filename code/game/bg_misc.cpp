@@ -448,6 +448,12 @@ qboolean	BG_CanItemBeGrabbed( const entityState_t *ent, const playerState_t *ps 
 			{
 				return qfalse;
 			}
+			// JKEnhanced 4C: the player carries only g_maxItemKinds different items
+			extern qboolean G_ItemKindsFull( const playerState_t *ps );
+			if ( ps->clientNum == 0 && !ps->inventory[item->giTag] && G_ItemKindsFull( ps ) )
+			{
+				return qfalse;
+			}
 		}
 		return qtrue;
 

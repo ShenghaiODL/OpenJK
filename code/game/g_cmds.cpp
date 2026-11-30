@@ -1159,6 +1159,91 @@ void Cmd_UseSentry_f(gentity_t *ent)
 
 /*
 ================
+JKEnhanced 4C: quick throw
+
+Throws a grenade without switching weapon. One tap, fixed strength. Grenades are listed in
+quickThrowWeapons (the first one you have ammo for is thrown); the droid popper joins it later.
+Not while swinging or firing. quickThrowReadyTime isn't saved: a load just clears the cooldown.
+================
+*/
+#define QUICKTHROW_COOLDOWN	900		// ms between throws
+#define QUICKTHROW_STRENGTH	0.6f	// share of a full charge
+static const int quickThrowWeapons[] = { WP_THERMAL };
+int quickThrowReadyTime = 0;		// level.time when the next throw is allowed (cgame reads it)
+int quickThrowStartTime = 0;		// level.time of the last throw (for the HUD's cooldown)
+
+// the grenade a quick throw would use, or WP_NONE
+int G_QuickThrowWeapon( const gentity_t *ent )
+{
+	if ( !ent || !ent->client )
+	{
+		return WP_NONE;
+	}
+	const playerState_t *ps = &ent->client->ps;
+	for ( size_t i = 0; i < ARRAY_LEN( quickThrowWeapons ); i++ )
+	{
+		const int w = quickThrowWeapons[i];
+		if ( ps->weapons[w] && ps->ammo[weaponData[w].ammoIndex] >= weaponData[w].energyPerShot )
+		{
+			return w;
+		}
+	}
+	return WP_NONE;
+}
+
+extern vec3_t forwardVec, vrightVec, up;
+extern vec3_t muzzle;
+extern Vehicle_t *G_IsRidingVehicle( gentity_t *ent );
+extern gentity_t *WP_FireThermalDetonator( gentity_t *ent, qboolean alt_fire );
+void Cmd_QuickThrow_f( gentity_t *ent )
+{
+	if ( !ent->client || ent->health < 1 || in_camera )
+	{
+		return;
+	}
+	playerState_t *ps = &ent->client->ps;
+	if ( ( ps->viewEntity > 0 && ps->viewEntity < ENTITYNUM_WORLD ) || ( ps->eFlags & EF_LOCKED_TO_WEAPON )
+		|| G_IsRidingVehicle( ent ) || ( ent->flags & FL_LOCK_PLAYER_WEAPONS ) )
+	{
+		return;
+	}
+	if ( level.time < quickThrowReadyTime || ps->weaponTime > 0 )
+	{
+		return;	// cooling down, or busy swinging / firing
+	}
+	const int w = G_QuickThrowWeapon( ent );
+	if ( w == WP_NONE )
+	{
+		return;
+	}
+
+	// aim like a held thermal: from the eyes, along the view
+	AngleVectors( ps->viewangles, forwardVec, vrightVec, up );
+	VectorCopy( ent->currentOrigin, muzzle );
+	muzzle[2] += ps->viewheight - 2;
+
+	// fixed strength: the thermal reads its charge from weaponChargeTime
+	const int oldCharge = ps->weaponChargeTime;
+	ps->weaponChargeTime = level.time - (int)( TD_VELOCITY * QUICKTHROW_STRENGTH );
+	ent->alt_fire = qfalse;
+	WP_FireThermalDetonator( ent, qfalse );
+	ps->weaponChargeTime = oldCharge;
+
+	ps->ammo[weaponData[w].ammoIndex] -= weaponData[w].energyPerShot;
+	if ( weaponData[w].firingSnd[0] )
+	{
+		G_SoundOnEnt( ent, CHAN_WEAPON, weaponData[w].firingSnd );
+	}
+
+	// throw with the upper body only; no attacking until the arm is back
+	NPC_SetAnim( ent, SETANIM_TORSO, BOTH_THERMAL_THROW, SETANIM_FLAG_OVERRIDE | SETANIM_FLAG_HOLD );
+	ps->weaponTime = Q_max( ps->weaponTime, ps->torsoAnimTimer );
+	quickThrowStartTime = level.time;
+	quickThrowReadyTime = level.time + QUICKTHROW_COOLDOWN;
+}
+
+/*
+================
 Cmd_UseInventory_f
 ================
 */
@@ -1620,7 +1705,13 @@ void Cmd_WeaponDrop_f( gentity_t *ent )
 		return;
 	}
 
+	// "dropweapon <weapon>" (from the wheel) drops that one; plain "dropweapon" the one in hand
 	int weap = ent->client->ps.weapon;
+	if ( gi.argc() > 1 )
+	{
+		weap = atoi( gi.argv( 1 ) );
+	}
+	const qboolean inHand = (qboolean)( weap == ent->client->ps.weapon );
 	if ( weap <= WP_NONE || weap >= WP_NUM_WEAPONS || weap == WP_SABER )
 	{//nothing droppable active
 		return;
@@ -1638,6 +1729,10 @@ void Cmd_WeaponDrop_f( gentity_t *ent )
 
 	G_DropClassWeapon( ent, weap );
 
+	if ( !inHand )
+	{
+		return;	// dropped from the wheel while holding something else
+	}
 	if ( ent->s.number < MAX_CLIENTS )
 	{
 		CG_ChangeWeapon( WP_NONE );
@@ -1646,6 +1741,39 @@ void Cmd_WeaponDrop_f( gentity_t *ent )
 	{
 		ChangeWeapon( ent, WP_NONE );
 	}
+}
+
+/*
+=================
+JKEnhanced 4C: dropitem <INV_*>
+
+Drops every one of that item as one pickup, from the wheel. Picking it up gives them all back.
+=================
+*/
+void Cmd_ItemDrop_f( gentity_t *ent )
+{
+	if ( !ent || !ent->client || ent->health < 1 || in_camera || gi.argc() < 2 )
+	{
+		return;
+	}
+	const int tag = atoi( gi.argv( 1 ) );
+	if ( tag < INV_ELECTROBINOCULARS || tag > INV_SENTRY || ent->client->ps.inventory[tag] <= 0 )
+	{
+		return;
+	}
+	gitem_t *item = FindItemForInventory( tag );
+	if ( !item )
+	{
+		return;
+	}
+	gentity_t *dropped = Drop_Item( ent, item, 0, qfalse );
+	if ( dropped )
+	{
+		dropped->count = ent->client->ps.inventory[tag];
+		dropped->delay = level.time + 1500;	// don't walk straight back into it
+	}
+	ent->client->ps.inventory[tag] = 0;
+	ent->client->ps.stats[STAT_ITEMS] &= ~( 1 << tag );
 }
 
 /*
@@ -1885,6 +2013,8 @@ void ClientCommand( int clientNum ) {
 		Cmd_UseGoggles_f( ent );
 	else if (Q_stricmp (cmd, "use_sentry") == 0)
 		Cmd_UseSentry_f( ent );
+	else if (Q_stricmp (cmd, "quickthrow") == 0)	// JKEnhanced 4C
+		Cmd_QuickThrow_f( ent );
 	else if (Q_stricmp (cmd, "fx") == 0)
 		Cmd_Fx( ent );
 	else if (Q_stricmp (cmd, "invuse") == 0)
@@ -1924,6 +2054,10 @@ void ClientCommand( int clientNum ) {
 	else if ( Q_stricmp( cmd, "dropweapon" ) == 0 )
 	{
 		Cmd_WeaponDrop_f( ent );
+	}
+	else if ( Q_stricmp( cmd, "dropitem" ) == 0 )	// JKEnhanced 4C
+	{
+		Cmd_ItemDrop_f( ent );
 	}
     else if (TryWorkshopCommand(ent)) {}
 	else

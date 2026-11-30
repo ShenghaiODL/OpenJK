@@ -948,6 +948,61 @@ void Key_SetBinding( int keynum, const char *binding ) {
 
 /*
 ===================
+JKEnhanced 4C: wheel keys
+
+Key names, used only while the wheel is open (their bindings don't fire then):
+cl_wheelPageKey switches Force / gear ("R"); cl_wheelPrevKey / cl_wheelNextKey step through
+the slot or pie ("Q" / "E"). The menu shows these cvars on its key caps. CL_WheelKeyNames puts
+the key bound to Drop Weapon in cl_wheelDropKey for the same reason.
+===================
+*/
+static cvar_t *CL_WheelKeyCvar( int which )
+{
+	static cvar_t *cv[WHEELKEY_COUNT];
+	if ( !cv[0] )
+	{
+		cv[WHEELKEY_PAGE] = Cvar_Get( "cl_wheelPageKey", "R", CVAR_ARCHIVE );
+		cv[WHEELKEY_PREV] = Cvar_Get( "cl_wheelPrevKey", "Q", CVAR_ARCHIVE );
+		cv[WHEELKEY_NEXT] = Cvar_Get( "cl_wheelNextKey", "E", CVAR_ARCHIVE );
+	}
+	return cv[which];
+}
+
+int CL_WheelKey( int which )
+{
+	char name[32];
+	Q_strncpyz( name, CL_WheelKeyCvar( which )->string, sizeof( name ) );
+	if ( !name[0] )
+	{
+		return -1;
+	}
+	if ( !name[1] )
+	{
+		name[0] = (char)tolower( (unsigned char)name[0] );	// letters are stored lower case
+	}
+	return Key_StringToKeynum( name );
+}
+
+void CL_WheelKeyNames( void )
+{
+	CL_WheelKeyCvar( WHEELKEY_PAGE );	// make sure the key cvars exist for the menu
+	const char *drop = "-";
+	for ( int k = 0; k < MAX_KEYS; k++ )
+	{
+		if ( kg.keys[k].binding && !Q_stricmp( kg.keys[k].binding, "dropweapon" ) )
+		{
+			drop = Key_KeynumToString( k );
+			break;
+		}
+	}
+	char up[32];
+	Q_strncpyz( up, drop, sizeof( up ) );
+	Q_strupr( up );
+	Cvar_Set( "cl_wheelDropKey", up );
+}
+
+/*
+===================
 Key_GetBinding
 ===================
 */
@@ -1258,6 +1313,9 @@ void CL_KeyDownEvent( int key, unsigned time )
 		}
 
 		if ( !( Key_GetCatcher( ) & KEYCATCH_UI ) ) {
+			// JKEnhanced: the menu takes the wheel's pause over (the menu unpauses on close)
+			cl.wheelCapture = qfalse;
+			cl.wheelPaused = qfalse;
 			if ( cls.state == CA_ACTIVE )
 				UI_SetActiveMenu( "ingame", NULL );
 			else {
@@ -1269,6 +1327,33 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 		_UI_KeyEvent( key, qtrue );
 		return;
+	}
+
+	// JKEnhanced: while the wheel is open, its keys work the wheel instead of their bindings:
+	// the page key (R) switches Force / gear, Q / E (or the mouse wheel) step through the slot or
+	// pie, the drop key drops, and left click does nothing (so it can't fire). The release of a
+	// key taken here is taken too, so its binding never sees half a press.
+	if ( cl.wheelCapture && !Key_GetCatcher() ) {
+		const char *cmd = NULL;
+		const char *bind = kg.keys[keynames[key].upper].binding;
+		if ( key == CL_WheelKey( WHEELKEY_PAGE ) ) {
+			cmd = "wheelnext\n";
+		} else if ( key == CL_WheelKey( WHEELKEY_PREV ) || key == A_MWHEELUP ) {
+			cmd = "wheelscroll -1\n";
+		} else if ( key == CL_WheelKey( WHEELKEY_NEXT ) || key == A_MWHEELDOWN ) {
+			cmd = "wheelscroll 1\n";
+		} else if ( bind && !Q_stricmp( bind, "dropweapon" ) ) {
+			cmd = "wheeldrop\n";
+		} else if ( key == A_MOUSE1 ) {
+			cmd = "";
+		}
+		if ( cmd ) {
+			Cbuf_AddText( cmd );
+			if ( key >= 0 && key < MAX_KEYS ) {
+				kg.keys[keynames[key].upper].wheelTaken = qtrue;
+			}
+			return;
+		}
 	}
 
 	// send the bound action
@@ -1305,6 +1390,12 @@ void CL_KeyUpEvent( int key, unsigned time )
 	// don't process key-up events for the console key
 	if ( key == A_CONSOLE || ( key == A_ESCAPE && kg.keys[A_SHIFT].down ) )
 		return;
+
+	// JKEnhanced: the wheel took this key's press, so its binding doesn't get the release either
+	if ( kg.keys[keynames[key].upper].wheelTaken ) {
+		kg.keys[keynames[key].upper].wheelTaken = qfalse;
+		return;
+	}
 
 	//
 	// key up events only perform actions if the game key binding is

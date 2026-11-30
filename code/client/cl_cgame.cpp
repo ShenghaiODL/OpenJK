@@ -802,6 +802,59 @@ Ghoul2 Insert End
 }
 
 #endif
+
+/*
+====================
+CL_MouseCapture
+
+JKEnhanced 4C: the cgame wheel takes the mouse and pauses the game.
+mode 2 = start, 1 = keep going (fails if the capture was lost), 0 = stop.
+Returns 1 while capturing, and the mouse movement since the last call in dx / dy.
+====================
+*/
+static int CL_MouseCapture( int mode, int *dx, int *dy )
+{
+	if ( dx ) *dx = 0;
+	if ( dy ) *dy = 0;
+
+	const qboolean menuUp = (qboolean)( ( Key_GetCatcher() & KEYCATCH_UI ) != 0 );
+	if ( mode == 0 || cls.state != CA_ACTIVE || menuUp || ( mode == 1 && !cl.wheelCapture ) )
+	{
+		if ( cl.wheelCapture )
+		{
+			// a menu that opened on top owns the pause now, so leave it alone
+			if ( cl.wheelPaused && !menuUp )
+			{
+				Cvar_Set( "cl_paused", "0" );
+			}
+			cl.wheelCapture = qfalse;
+			cl.wheelPaused = qfalse;
+		}
+		return 0;
+	}
+
+	if ( !cl.wheelCapture )
+	{
+		CL_WheelKeyNames();	// key names for the wheel's hint
+		cl.wheelCapture = qtrue;
+		cl.wheelPaused = qfalse;
+		cl.wheelDx = cl.wheelDy = 0;
+		// drop any look movement not used yet, so the view doesn't jump afterwards
+		cl.mouseDx[0] = cl.mouseDx[1] = 0;
+		cl.mouseDy[0] = cl.mouseDy[1] = 0;
+		if ( !cl_paused->integer && com_sv_running->integer )
+		{
+			Cvar_Set( "cl_paused", "1" );
+			cl.wheelPaused = qtrue;
+		}
+	}
+
+	if ( dx ) *dx = cl.wheelDx;
+	if ( dy ) *dy = cl.wheelDy;
+	cl.wheelDx = cl.wheelDy = 0;
+	return 1;
+}
+
 /*
 ====================
 CL_CgameSystemCalls
@@ -1203,6 +1256,9 @@ Ghoul2 Insert End
 
 	case CG_OPENJK_GETMENU_BYNAME:
 		return (intptr_t)Menus_FindByName( (const char *)VMA(1) );
+
+	case CG_MOUSECAPTURE:
+		return CL_MouseCapture( (int)args[1], (int *)VMA(2), (int *)VMA(3) );
 
 	case CG_UI_STRING_INIT:
 		String_Init();
