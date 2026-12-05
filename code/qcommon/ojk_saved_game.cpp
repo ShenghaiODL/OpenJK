@@ -107,6 +107,35 @@ bool SavedGame::open(
 			::Com_Printf(
 				S_COLOR_RED "Failed to read a version.\n");
 		}
+
+		// JKEnhanced: the save's layout must match this build's (sg_saveLayout, set by the game
+		// at every map start). A save without one, or with another, is from an older build: it's
+		// moved to saves/old/ so it drops out of the load list and Continue (nothing is deleted).
+		// While the layout isn't known yet (0: no map loaded since this build was installed),
+		// saves stay put; the game refuses a mismatched one on load anyway.
+		if (is_succeed)
+		{
+			int32_t layout = 0;
+			const bool has_layout = saved_game.try_read_chunk<int32_t>(
+				INT_ID('_', 'L', 'A', 'Y'),
+				layout);
+			const int expected = ::Cvar_VariableIntegerValue("sg_saveLayout");
+
+			if (!has_layout || (expected != 0 && layout != expected))
+			{
+				is_succeed = false;
+				close();
+				const std::string old_path =
+					"saves/old/" + file_path.substr(file_path.rfind('/') + 1);
+				if (::FS_MoveUserGenFileMkdir(file_path.c_str(), old_path.c_str()))
+				{
+					::Com_Printf(
+						"Save \"%s\" is from an older build; moved to %s\n",
+						base_file_name.c_str(),
+						old_path.c_str());
+				}
+			}
+		}
 	}
 
 	if (!is_succeed)
@@ -155,6 +184,12 @@ bool SavedGame::create(
 	sgsh.write_chunk<int32_t>(
 		INT_ID('_', 'V', 'E', 'R'),
 		sg_version);
+
+	// JKEnhanced: the layout of the saved structures (set by the game, see G_SaveLayout), so a
+	// save from a build with a different layout is recognised as old without a version bump
+	sgsh.write_chunk<int32_t>(
+		INT_ID('_', 'L', 'A', 'Y'),
+		static_cast<int32_t>(::Cvar_VariableIntegerValue("sg_saveLayout")));
 
 	if (is_failed())
 	{

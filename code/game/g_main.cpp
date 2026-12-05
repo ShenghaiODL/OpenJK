@@ -1008,6 +1008,8 @@ void InitGame(  const char *mapname, const char *spawntarget, int checkSum, cons
 	srand( randomSeed );
 
 	G_InitCvars();
+	extern void G_SetSaveLayoutCvar( void );
+	G_SetSaveLayoutCvar();	// JKEnhanced: the save layout this build uses (see g_savegame.cpp)
 	G_ValidateSkill();	// before any entities spawn
 
 	G_InitMemory();

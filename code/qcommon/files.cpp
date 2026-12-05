@@ -664,6 +664,17 @@ qboolean FS_MoveUserGenFile( const char *filename_src, const char *filename_dst 
 	return (qboolean)!rename( from_ospath, to_ospath );
 }
 
+// JKEnhanced: FS_MoveUserGenFile into a folder that may not exist yet (e.g. saves/old/)
+qboolean FS_MoveUserGenFileMkdir( const char *filename_src, const char *filename_dst ) {
+	char to_ospath[MAX_OSPATH];
+
+	FS_AssertInitialised();
+	Q_strncpyz( to_ospath, FS_BuildOSPath( fs_homepath->string, fs_gamedir, filename_dst ), sizeof( to_ospath ) );
+	FS_CheckFilenameIsMutable( to_ospath, __func__ );
+	FS_CreatePath( to_ospath );
+	return FS_MoveUserGenFile( filename_src, filename_dst );
+}
+
 /*
 ===========
 FS_Rmdir

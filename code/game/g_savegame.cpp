@@ -1264,8 +1264,68 @@ static void ReadGEntities(qboolean qbAutosave)
 }
 
 
+/*
+=================
+JKEnhanced: the save layout number
+
+Built from the sizes of the saved structures and the fields in each saved-field table, so adding
+or removing a saved field changes it by itself; the save version number stays fixed. The game
+puts it in the archived cvar sg_saveLayout (the engine writes it into each save's header and
+moves saves with another number to saves/old/), and at the start of its own level data (checked
+on load, for the case where the cvar is still from an older build).
+=================
+*/
+static int SG_FieldCount( const save_field_t *f )
+{
+	int n = 0;
+	while ( f[n].psName )
+	{
+		n++;
+	}
+	return n;
+}
+
+int G_SaveLayout( void )
+{
+	uint32_t h = 2166136261u;	// FNV-1a
+	const uint32_t parts[] = {
+		(uint32_t)sizeof( gentity_t ), (uint32_t)sizeof( gclient_t ), (uint32_t)sizeof( gNPC_t ),
+		(uint32_t)sizeof( playerState_t ), (uint32_t)sizeof( entityState_t ), (uint32_t)sizeof( level_locals_t ),
+		(uint32_t)sizeof( Vehicle_t ), (uint32_t)sizeof( saberInfo_t ), (uint32_t)sizeof( clientInfo_t ),
+		(uint32_t)SG_FieldCount( savefields_gEntity ), (uint32_t)SG_FieldCount( savefields_gNPC ),
+		(uint32_t)SG_FieldCount( savefields_LevelLocals ), (uint32_t)SG_FieldCount( savefields_gVHIC ),
+		(uint32_t)SG_FieldCount( savefields_gClient ), (uint32_t)iSAVEGAME_VERSION,
+	};
+	for ( size_t i = 0; i < ARRAY_LEN( parts ); i++ )
+	{
+		for ( int b = 0; b < 4; b++ )
+		{
+			h ^= ( parts[i] >> ( b * 8 ) ) & 0xFF;
+			h *= 16777619u;
+		}
+	}
+	const int layout = (int)( h & 0x7FFFFFFF );	// positive, so it reads back from a cvar intact
+	return layout ? layout : 1;					// 0 means "not known yet"
+}
+
+// at game start: tell the engine the layout this build uses
+void G_SetSaveLayoutCvar( void )
+{
+	gi.cvar( "sg_saveLayout", "0", CVAR_ARCHIVE );
+	gi.cvar_set( "sg_saveLayout", va( "%d", G_SaveLayout() ) );
+}
+
 void WriteLevel(qboolean qbAutosave)
 {
+	{
+		ojk::SavedGameHelper layout_sg(
+			::gi.saved_game);
+
+		layout_sg.write_chunk<int32_t>(
+			INT_ID('G', 'L', 'A', 'Y'),
+			G_SaveLayout());
+	}
+
 	if (!qbAutosave) //-always save the client
 	{
 		// write out one client - us!
@@ -1305,6 +1365,14 @@ void ReadLevel(qboolean qbAutosave, qboolean qbLoadTransition)
 {
 	ojk::SavedGameHelper saved_game(
 		::gi.saved_game);
+
+	// JKEnhanced: a save from a build whose saved structures differ would read garbage, so it's
+	// refused here (the menus normally hide such saves already; this catches the rest)
+	int32_t layout = 0;
+	if ( !saved_game.try_read_chunk<int32_t>( INT_ID('G', 'L', 'A', 'Y'), layout ) || layout != G_SaveLayout() )
+	{
+		G_Error( "This save is from an older build of the game and can't be loaded." );
+	}
 
 	if ( qbLoadTransition )
 	{

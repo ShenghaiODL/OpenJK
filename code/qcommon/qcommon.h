@@ -555,6 +555,7 @@ qboolean FS_FilenameCompare( const char *s1, const char *s2 );
 //
 void		FS_DeleteUserGenFile( const char *filename );
 qboolean	FS_MoveUserGenFile  ( const char *filename_src, const char *filename_dst );
+qboolean	FS_MoveUserGenFileMkdir( const char *filename_src, const char *filename_dst );	// JKEnhanced: creates the folder first
 
 qboolean FS_CheckDirTraversal(const char *checkdir);
 void FS_Rename( const char *from, const char *to );
