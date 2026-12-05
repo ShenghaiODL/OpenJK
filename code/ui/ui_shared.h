@@ -24,6 +24,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #ifndef __UI_SHARED_H
 #define __UI_SHARED_H
 
+#include <deque>
+
 enum {
 	SSF_JPEG = 0,
 	SSF_TGA,
@@ -262,7 +264,7 @@ void UI_InitMemory( void );
 
 #define MAX_COLOR_RANGES	10
 #define MAX_MENUITEMS		150
-#define MAX_MENUS			64
+// No menu cap: Menus (ui_shared.cpp) grows as menus load.
 
 
 
@@ -523,6 +525,11 @@ typedef struct {
 
 
 } menuDef_t;
+
+// All loaded menus. A deque, so adding one never moves the others (items and the
+// open-menu stack keep pointers to them). Entries are reused after Menu_Reset, not freed.
+extern std::deque<menuDef_t> Menus;
+extern int menuCount;			// how many are in use
 
 typedef struct textScrollDef_s
 {

@@ -184,7 +184,7 @@ static int		allocPoint, outOfMemory;
 
 displayContextDef_t *DC = NULL;
 
-menuDef_t Menus[MAX_MENUS];		// defined menus
+std::deque<menuDef_t> Menus;	// defined menus (grows; see ui_shared.h)
 int menuCount = 0;				// how many
 
 menuDef_t *menuStack[MAX_OPEN_MENUS];
@@ -7109,20 +7109,19 @@ Menu_New
 */
 void Menu_New(char *buffer)
 {
+	// add a slot only when every existing one is in use
+	if (menuCount >= (int)Menus.size())
+	{
+		Menus.emplace_back();
+	}
+
 	menuDef_t *menu = &Menus[menuCount];
 
-	if (menuCount < MAX_MENUS)
+	Menu_Init(menu);
+	if (Menu_Parse(buffer, menu))
 	{
-		Menu_Init(menu);
-		if (Menu_Parse(buffer, menu))
-		{
-			Menu_PostParse(menu);
-			menuCount++;
-		}
-	}
-	else
-	{
-		Com_Printf(S_COLOR_YELLOW "Menu_New: too many menus, MAX_MENUS is %d\n", MAX_MENUS);
+		Menu_PostParse(menu);
+		menuCount++;
 	}
 }
 

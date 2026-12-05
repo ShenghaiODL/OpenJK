@@ -8471,8 +8471,6 @@ void UI_UpdateSaberType( void )
 		DC->setCVar( "ui_saber2", "" );
 	}
 }
-extern int menuCount;
-extern menuDef_t Menus[MAX_MENUS];		// defined menus
 extern int Menu_ItemsMatchingGroup(menuDef_t *menu, const char *name);
 extern void Menu_ShowItemByName(menuDef_t *menu, const char *p, qboolean bShow);
 

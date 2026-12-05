@@ -168,7 +168,7 @@ typedef struct
 
 // Alert events
 
-#define	MAX_ALERT_EVENTS	32
+#define	MAX_ALERT_EVENTS	128		// was 32; when full, the oldest alert is dropped
 
 enum alertEventType_e
 {
