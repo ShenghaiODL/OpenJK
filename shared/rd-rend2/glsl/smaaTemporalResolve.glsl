@@ -63,6 +63,23 @@ vec4 SMAAResolvePS(vec2 texcoord,
     // Reproject current coordinates and fetch previous pixel:
     vec4 previous = texture(previousColorTex, texcoord + velocity);
 
+    // JKEnhanced: clamp the old pixel to the colours around it now. Sabers and
+    // effects write no motion, so the old frame's copy of them showed up as a
+    // ghost while turning. Clamping drops anything that isn't there any more.
+    vec2 texel = 1.0 / vec2(textureSize(currentColorTex, 0));
+    vec3 lo = current.rgb;
+    vec3 hi = current.rgb;
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            vec3 c = texture(currentColorTex, texcoord + vec2(x, y) * texel).rgb;
+            lo = min(lo, c);
+            hi = max(hi, c);
+        }
+    }
+    previous.rgb = clamp(previous.rgb, lo, hi);
+
     // Attenuate the previous pixel if the velocity is different:
     float delta = abs(current.a * current.a - previous.a * previous.a) / 5.0;
     float weight = 0.5 * clamp(1.0 - sqrt(delta) * SMAA_REPROJECTION_WEIGHT_SCALE, 0.0, 1.0);
