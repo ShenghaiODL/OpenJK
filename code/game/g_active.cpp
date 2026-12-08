@@ -5838,6 +5838,18 @@ void ClientThink( int clientNum, usercmd_t *ucmd ) {
 
 	if ( ent->s.number<MAX_CLIENTS )
 	{
+		if ( (ucmd->buttons&BUTTON_SABERBLOCK) && ent->client )
+		{//JKEnhanced: one key for both. Block is alt attack for anything but the saber. With the saber,
+		 //alt attack held with block is dropped, so old "+saberblock; +altattack" binds don't also alt attack
+			if ( ent->client->ps.weapon == WP_SABER )
+			{
+				ucmd->buttons &= ~BUTTON_ALT_ATTACK;
+			}
+			else
+			{
+				ucmd->buttons = ( ucmd->buttons & ~BUTTON_SABERBLOCK ) | BUTTON_ALT_ATTACK;
+			}
+		}
 		if ( ent->client->ps.viewEntity > 0 && ent->client->ps.viewEntity < ENTITYNUM_WORLD )
 		{//you're controlling another NPC
 			gentity_t *controlled = &g_entities[ent->client->ps.viewEntity];
@@ -5907,6 +5919,15 @@ void ClientThink( int clientNum, usercmd_t *ucmd ) {
 
 
 		PM_CheckForceUseButton( ent, ucmd );
+
+		//JKEnhanced: no saber swings or parry taps while lightning, drain or Repulse's charge use the
+		//hands (the swing and the power fought each frame). Grip keeps attack: it throws.
+		if ( ent->client && ent->client->ps.weapon == WP_SABER
+			&& ( (ucmd->buttons&(BUTTON_FORCE_LIGHTNING|BUTTON_FORCE_DRAIN|BUTTON_REPULSE))
+				|| (ent->client->ps.forcePowersActive&((1<<FP_LIGHTNING)|(1<<FP_DRAIN)|(1<<FP_REPULSE))) ) )
+		{
+			ucmd->buttons &= ~(BUTTON_ATTACK|BUTTON_ALT_ATTACK);
+		}
 	}
 
 	Vehicle_t *pVeh = NULL;

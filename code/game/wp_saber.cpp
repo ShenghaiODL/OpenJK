@@ -17701,7 +17701,9 @@ static void WP_ForcePowerRun( gentity_t *self, forcePowers_t forcePower, usercmd
 				WP_ForcePowerStop( self, FP_GRIP );
 				return;
 			}
-			else if ( self->s.number < MAX_CLIENTS && (cmd->buttons&(BUTTON_ATTACK|BUTTON_ALT_ATTACK))
+			else if ( self->s.number < MAX_CLIENTS
+				&& ( (cmd->buttons&BUTTON_ATTACK)
+					|| ( (cmd->buttons&BUTTON_ALT_ATTACK) && !(cmd->buttons&BUTTON_SABERBLOCK) ) )//(the menu's block bind also holds alt attack: that isn't a throw)
 				&& ( self->client->ps.forcePowerLevel[FP_GRIP] > FORCE_LEVEL_2
 					|| ( s_gripHeldObject[self->s.number] && self->client->ps.forcePowerLevel[FP_GRIP] > FORCE_LEVEL_1 ) )
 				&& (!gripEnt->client || (!gripEnt->message&&!(gripEnt->flags&FL_NO_KNOCKBACK))) )

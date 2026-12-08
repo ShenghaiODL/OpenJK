@@ -15446,9 +15446,20 @@ void PM_AdjustAttackStates( pmove_t *pm )
 		}
 	}
 
+	//JKEnhanced: grip, lightning, drain and Repulse's charge use the hands, so no guard while they run
+	//(the two poses fought each frame). Held or running counts; any guard still up drops.
+	const qboolean channeling = (qboolean)( pm->ps->clientNum == 0
+		&& ( (pm->cmd.buttons&(BUTTON_FORCEGRIP|BUTTON_FORCE_LIGHTNING|BUTTON_FORCE_DRAIN|BUTTON_REPULSE))
+			|| (pm->ps->forcePowersActive&((1<<FP_GRIP)|(1<<FP_LIGHTNING)|(1<<FP_DRAIN)|(1<<FP_REPULSE))) ) );
+	if ( channeling && pm->ps->saberBlockingTime > pm->cmd.serverTime )
+	{
+		pm->ps->saberBlockingTime = 0;
+	}
+
 	if ( !g_saberAutoBlocking->integer
 		&& !g_saberNewControlScheme->integer
 		&& !in_camera
+		&& !channeling
 		&& (pm->cmd.buttons&BUTTON_SABERBLOCK)
 		&& pm->ps->weapon == WP_SABER )
 	{
