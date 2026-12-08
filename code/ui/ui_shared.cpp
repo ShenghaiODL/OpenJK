@@ -6661,7 +6661,6 @@ static const char *g_bindCommands[] = {
 	"use_lightamp_goggles",
 	"use_seeker",
 	"use_sentry",
-	"quickthrow",				// JKEnhanced: throw a grenade without switching weapon
 	"holster",					// JKEnhanced: put the weapon away
 	"weapnext",
 	"weapon 0",

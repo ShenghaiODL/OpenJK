@@ -432,7 +432,6 @@ static const char *gcmds[] = {
 	"use_lightamp_goggles",
 	"use_seeker",
 	"use_sentry",
-	"quickthrow",			// JKEnhanced 4C: throw a grenade without switching weapon
 	"dropitem",				// JKEnhanced 4C: dropitem <INV_*>, from the wheel
 	"viewobjective"
 };
