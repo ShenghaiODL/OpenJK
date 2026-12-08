@@ -223,6 +223,11 @@ Ghoul2 Insert End
 	CG_OPENJK_GETMENU_BYNAME,
 
 	CG_MOUSECAPTURE,	// JKEnhanced 4C: the wheel takes the mouse and pauses the game
+	CG_UI_GETITEMFONT,	// JKEnhanced HUD: a menu item's font handle (0 = none set)
+	CG_UI_GETITEMSPECIAL,	// JKEnhanced HUD: a menu item's `special` as a whole number (0 = none set)
+	CG_R_FONTINKBOUNDS,	// JKEnhanced HUD: the visible box of a string (re.Font_InkBounds)
+	CG_UI_GETITEMALIGN,	// JKEnhanced HUD: a menu item's textalign (0 left, 1 centre, 2 right; -1 = not found)
+	CG_R_FONTDRAWSTRINGF,	// JKEnhanced HUD: Font_DrawString at a fractional position
 } cgameImport_t;
 
 #ifdef JK2_MODE

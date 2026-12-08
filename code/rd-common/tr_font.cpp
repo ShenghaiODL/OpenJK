@@ -1598,6 +1598,63 @@ CFontInfo *GetFont(int index)
 }
 
 
+// JKEnhanced: the visible box of a one-line string as RE_Font_DrawString would draw it at (0,0):
+// bounds = x0, y0, x1, y1 (the letters' own pixels, not the line's height or advance). Colour codes
+// are skipped. All zero if nothing would show.
+void RE_Font_InkBounds(const char *psText, const int iFontHandle, const float fScaleIn, const float fAspectCorrection, float *bounds)
+{
+	bounds[0] = bounds[1] = bounds[2] = bounds[3] = 0.0f;
+	float fScale = fScaleIn;
+	CFontInfo *curfont = GetFont(iFontHandle);
+	if ( !curfont || !psText )
+	{
+		return;
+	}
+	curfont = RE_Font_GetVariant(curfont, &fScale);
+	const float foy = curfont->mbRoundCalcs ? Round((curfont->GetHeight() - (curfont->GetDescender() >> 1)) * fScale) : (curfont->GetHeight() - (curfont->GetDescender() >> 1)) * fScale;
+	float fx = 0.0f;
+	qboolean any = qfalse;
+	while ( *psText )
+	{
+		int iAdvanceCount;
+		const unsigned int uiLetter = AnyLanguage_ReadCharFromString( (char *)psText, &iAdvanceCount, NULL );
+		psText += iAdvanceCount;
+		if ( uiLetter == '^' && *psText >= '0' && *psText <= '9' )
+		{
+			psText++;
+			continue;
+		}
+		if ( uiLetter == 10 || uiLetter == 13 )
+		{
+			break;
+		}
+		const glyphInfo_t *pLetter = curfont->GetLetter( uiLetter == 32 ? ' ' : uiLetter );
+		if ( uiLetter != 32 && !pLetter->width )
+		{
+			pLetter = curfont->GetLetter('.');
+		}
+		const float adv = curfont->mbRoundCalcs ? Round(pLetter->horizAdvance * fScale * fAspectCorrection) : pLetter->horizAdvance * fScale * fAspectCorrection;
+		if ( uiLetter != 32 && pLetter->width && pLetter->height )
+		{
+			const float x = curfont->mbRoundCalcs ? fx + Round(pLetter->horizOffset * fScale * fAspectCorrection) : fx + pLetter->horizOffset * fScale * fAspectCorrection;
+			const float y = foy - (curfont->mbRoundCalcs ? Round(pLetter->baseline * fScale) : pLetter->baseline * fScale);
+			const float w = curfont->mbRoundCalcs ? Round(pLetter->width * fScale * fAspectCorrection) : pLetter->width * fScale * fAspectCorrection;
+			const float h = curfont->mbRoundCalcs ? Round(pLetter->height * fScale) : pLetter->height * fScale;
+			if ( !any )
+			{
+				bounds[0] = x; bounds[1] = y; bounds[2] = x + w; bounds[3] = y + h;
+				any = qtrue;
+			}
+			else
+			{
+				bounds[0] = Q_min( bounds[0], x ); bounds[1] = Q_min( bounds[1], y );
+				bounds[2] = Q_max( bounds[2], x + w ); bounds[3] = Q_max( bounds[3], y + h );
+			}
+		}
+		fx += adv;
+	}
+}
+
 int RE_Font_StrLenPixels(const char *psText, const int iFontHandle, const float fScaleIn, const float fAspectCorrection)
 {
 	float fScale = fScaleIn;

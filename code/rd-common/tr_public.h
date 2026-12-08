@@ -381,6 +381,9 @@ typedef struct {
 	// Performance analysis (perform anal)
 	void		(*G2Time_ResetTimers)(void);
 	void		(*G2Time_ReportTimers)(void);
+
+	// JKEnhanced: the visible box of a one-line string drawn at (0,0): x0, y0, x1, y1
+	void		(*Font_InkBounds)(const char *s, const int index, const float scale, const float fAspectCorrection, float *bounds);
 } refexport_t;
 
 // this is the only function actually exported at the linker level

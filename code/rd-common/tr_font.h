@@ -32,6 +32,7 @@ void R_ShutdownFonts(void);
 void R_InitFonts(void);
 int RE_RegisterFont(const char *psName);
 int RE_Font_StrLenPixels(const char *psText, const int iFontHandle, const float fScale = 1.0f, const float fAspectCorrection = 1.0f);
+void RE_Font_InkBounds(const char *psText, const int iFontHandle, const float fScale, const float fAspectCorrection, float *bounds);
 int RE_Font_StrLenChars(const char *psText);
 int RE_Font_HeightPixels(const int iFontHandle, const float fScale = 1.0f);
 void RE_Font_DrawString(float ox, float oy, const char *psText, const float *rgba, const int iFontHandle, int iMaxPixelWidth, const float fScale = 1.0f, const float fAspectCorrection = 1.0f);

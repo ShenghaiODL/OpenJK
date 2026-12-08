@@ -2506,6 +2506,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.RegisterFont = RE_RegisterFont;
 	re.Font_HeightPixels = RE_Font_HeightPixels;
 	re.Font_StrLenPixels = RE_Font_StrLenPixels;
+	re.Font_InkBounds = RE_Font_InkBounds;
 	re.Font_DrawString = RE_Font_DrawString;
 	re.Font_StrLenChars = RE_Font_StrLenChars;
 	re.Language_IsAsian = Language_IsAsian;

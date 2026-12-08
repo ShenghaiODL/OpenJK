@@ -1260,6 +1260,32 @@ Ghoul2 Insert End
 	case CG_MOUSECAPTURE:
 		return CL_MouseCapture( (int)args[1], (int *)VMA(2), (int *)VMA(3) );
 
+	case CG_UI_GETITEMFONT:
+		{// the item's `font` (already a real font handle), 0 if not set or not found
+			menuDef_t *fm = Menus_FindByName( (const char *)VMA(1) );
+			itemDef_t *fi = fm ? Menu_FindItemByName( fm, (const char *)VMA(2) ) : NULL;
+			return fi ? fi->font : 0;
+		}
+
+	case CG_UI_GETITEMSPECIAL:
+		{// the item's `special`, rounded (HUD: a bar's segment count), 0 if not set or not found
+			menuDef_t *sm = Menus_FindByName( (const char *)VMA(1) );
+			itemDef_t *si = sm ? Menu_FindItemByName( sm, (const char *)VMA(2) ) : NULL;
+			return si ? (int)( si->special + 0.5f ) : 0;
+		}
+	case CG_R_FONTINKBOUNDS:
+		re.Font_InkBounds( (const char *)VMA(1), args[2], VMF(3), VMF(4), (float *)VMA(5) );
+		return 0;
+	case CG_R_FONTDRAWSTRINGF:
+		re.Font_DrawString( VMF(1), VMF(2), (const char *)VMA(3), (float *)VMA(4), args[5], args[6], VMF(7), VMF(8) );
+		return 0;
+	case CG_UI_GETITEMALIGN:
+		{// the item's textalign, -1 if not found
+			menuDef_t *am = Menus_FindByName( (const char *)VMA(1) );
+			itemDef_t *ai = am ? Menu_FindItemByName( am, (const char *)VMA(2) ) : NULL;
+			return ai ? ai->textalignment : -1;
+		}
+
 	case CG_UI_STRING_INIT:
 		String_Init();
 		return 0;

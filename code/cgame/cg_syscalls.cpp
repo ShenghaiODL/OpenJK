@@ -634,3 +634,33 @@ int cgi_MouseCapture( int mode, int *dx, int *dy )
 {
 	return Q_syscall( CG_MOUSECAPTURE, mode, dx, dy );
 }
+
+// JKEnhanced HUD: a menu item's font handle, 0 if it sets none
+int cgi_UI_GetMenuItemFont( const char *menuFile, const char *itemName )
+{
+	return Q_syscall( CG_UI_GETITEMFONT, menuFile, itemName );
+}
+
+// JKEnhanced HUD: a menu item's `special` as a whole number, 0 if it sets none
+int cgi_UI_GetMenuItemSpecial( const char *menuFile, const char *itemName )
+{
+	return Q_syscall( CG_UI_GETITEMSPECIAL, menuFile, itemName );
+}
+
+// JKEnhanced HUD: the visible box of a one-line string drawn at (0,0): x0, y0, x1, y1
+void cgi_R_Font_InkBounds( const char *text, const int iFontIndex, const float scale, const float aspectCorrection, float *bounds )
+{
+	Q_syscall( CG_R_FONTINKBOUNDS, text, iFontIndex, PASSFLOAT( scale ), PASSFLOAT( aspectCorrection ), bounds );
+}
+
+// JKEnhanced HUD: a menu item's textalign (0 left, 1 centre, 2 right), -1 if not found
+int cgi_UI_GetMenuItemAlign( const char *menuFile, const char *itemName )
+{
+	return Q_syscall( CG_UI_GETITEMALIGN, menuFile, itemName );
+}
+
+// JKEnhanced HUD: cgi_R_Font_DrawString at a fractional position (lines numbers up with their box)
+void cgi_R_Font_DrawStringF( float ox, float oy, const char *text, const float *rgba, const int setIndex, int iMaxPixelWidth, const float scale, const float aspectCorrection )
+{
+	Q_syscall( CG_R_FONTDRAWSTRINGF, PASSFLOAT( ox ), PASSFLOAT( oy ), text, rgba, setIndex, iMaxPixelWidth, PASSFLOAT( scale ), PASSFLOAT( aspectCorrection ) );
+}
