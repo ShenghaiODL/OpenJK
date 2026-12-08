@@ -51,6 +51,7 @@ cvar_t	*cl_newClock=0;
 
 cvar_t	*cl_shownet;
 cvar_t	*cl_avidemo;
+cvar_t	*cl_avidemoFrames;
 
 cvar_t	*cl_pano;
 cvar_t	*cl_panoNumShots;
@@ -782,20 +783,25 @@ void CL_Frame ( int msec,float fractionMsec ) {
 
 
 	// if recording an avi, lock to a fixed fps
+	static int aviFrame = 0;
+	if ( !cl_avidemo->integer ) {
+		aviFrame = 0;
+	}
 	if ( cl_avidemo->integer ) {
-		// save the current screen
+		// save the current screen. JKEnhanced: numbered files (screenshots/avi00000.jpg, ...); the
+		// silent timestamped name only changes once a second, so all but one frame a second were lost.
+		// cl_avidemoFrames N stops by itself after N frames.
 		if ( cls.state == CA_ACTIVE ) {
-			if (cl_avidemo->integer > 0) {
-				Cbuf_ExecuteText( EXEC_NOW, "screenshot silent\n" );
-			} else {
-				Cbuf_ExecuteText( EXEC_NOW, "screenshot_tga silent\n" );
-			}
+			Cbuf_ExecuteText( EXEC_NOW, va( "%s avi%05d\n", cl_avidemo->integer > 0 ? "screenshot" : "screenshot_tga", aviFrame++ ) );
 		}
 		// fixed time for next frame
 		if (cl_avidemo->integer > 0) {
 			msec = 1000 / cl_avidemo->integer;
 		} else {
 			msec = 1000 / -cl_avidemo->integer;
+		}
+		if ( cls.state == CA_ACTIVE && cl_avidemoFrames->integer > 0 && aviFrame >= cl_avidemoFrames->integer ) {
+			Cvar_Set( "cl_avidemo", "0" );
 		}
 	}
 
@@ -1276,6 +1282,7 @@ void CL_Init( void ) {
 	cl_activeAction = Cvar_Get( "activeAction", "", CVAR_TEMP );
 
 	cl_avidemo = Cvar_Get ("cl_avidemo", "0", 0);
+	cl_avidemoFrames = Cvar_Get ("cl_avidemoFrames", "0", 0);
 	cl_pano = Cvar_Get ("pano", "0", 0);
 	cl_panoNumShots= Cvar_Get ("panoNumShots", "10", CVAR_ARCHIVE_ND);
 	cl_skippingcin = Cvar_Get ("skippingCinematic", "0", CVAR_ROM);
