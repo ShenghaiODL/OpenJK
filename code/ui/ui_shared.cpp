@@ -4374,6 +4374,12 @@ qboolean ItemParse_textalign( itemDef_t *item )
 
 	if (alignment[i] == NULL)
 	{
+		// JKEnhanced: also take 0/1/2 (left/center/right), as MP menus do
+		if ( tempStr[0] >= '0' && tempStr[0] <= '2' && tempStr[1] == '\0' )
+		{
+			item->textalignment = tempStr[0] - '0';
+			return qtrue;
+		}
 		PC_ParseWarning(va("Unknown text alignment value '%s'",tempStr));
 	}
 
