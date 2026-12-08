@@ -1945,7 +1945,14 @@ static qboolean CG_PlayerLegsYawFromMovement( centity_t *cent, const vec3_t velo
 	}
 	//lerp the legs angle to the new angle
 	angleDiff = AngleDelta( cent->pe.legs.yawAngle, (*yaw+addAngle) );
-	newAddAngle = angleDiff*cg.frameInterpolation*-1;
+	//JKEnhanced: catch up by time, not by frameInterpolation. That drops to 0 each server
+	//frame, so the legs stalled 20 times a second while turning. Half the gap every 10 ms;
+	//turn cap is the old per-frame cap at 125 fps, now per ms.
+	{
+		const float ms = cg.frametime > 0 ? (float)cg.frametime : 0.0f;
+		newAddAngle = angleDiff * ( 1.0f - powf( 0.5f, ms / 10.0f ) ) * -1;
+		turnRate *= ms / 8.0f;
+	}
 	if ( fabs(newAddAngle) > fabs(angleDiff) )
 	{
 		newAddAngle = angleDiff*-1;
