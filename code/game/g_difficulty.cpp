@@ -148,3 +148,8 @@ const difficultyProfile_t *G_Difficulty( void )
 	const int index = G_DifficultyLevel();
 	return s_profilesLoaded ? &s_profiles[index] : &s_defaultProfiles[index];
 }
+
+int G_ShieldRegenCap( void )
+{
+	return G_IsJediMaster() ? 50 : 75;
+}

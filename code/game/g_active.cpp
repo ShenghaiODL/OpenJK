@@ -1762,15 +1762,15 @@ void ClientTimerActions( gentity_t *ent, int msec ) {
 		// passive shield regen — player only, out of combat, caps at regen threshold
 		if ( ent->health > 0 && ent->s.number < MAX_CLIENTS )
 		{
-			int regenCap = G_IsJediMaster() ? 50 : 75;
+			const int regenCap = G_ShieldRegenCap();
 			if ( client->ps.stats[STAT_ARMOR] < regenCap
 				&& level.time > ent->painDebounceTime + 5000
-				&& level.time > ent->regenDebounceTime )
+				&& level.time >= ent->regenDebounceTime )	//>=: server frames are 50 ms apart
 			{
-				client->ps.stats[STAT_ARMOR] += 5;
+				client->ps.stats[STAT_ARMOR] += 1;	//1 per 50 ms (20/s, as the old 5 per 250 ms) so the bar fills smoothly
 				if ( client->ps.stats[STAT_ARMOR] > regenCap )
 					client->ps.stats[STAT_ARMOR] = regenCap;
-				ent->regenDebounceTime = level.time + 250;
+				ent->regenDebounceTime = level.time + 50;
 			}
 		}
 	}

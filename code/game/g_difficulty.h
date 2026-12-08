@@ -28,6 +28,8 @@ void						G_LoadDifficultyProfiles( void );
 const difficultyProfile_t	*G_Difficulty( void );
 // Jedi Master: g_spskill 2 + handicap 50 (g_spskill 3+ also counts); g_spskill alone can't tell it from Jedi Knight
 qboolean					G_IsJediMaster( void );
+// shields refill by themselves out of combat up to this (75, 50 on Jedi Master)
+int							G_ShieldRegenCap( void );
 // 0-3: g_spskill 0-2, Jedi Master = 3
 int							G_DifficultyLevel( void );
 
