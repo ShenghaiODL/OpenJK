@@ -587,6 +587,13 @@ extern	vmCvar_t		cg_drawAmmoWarning;
 extern	vmCvar_t		cg_drawCrosshair;
 extern	vmCvar_t		cg_drawAwareness;
 extern	vmCvar_t		cg_drawLightMeter;
+extern	vmCvar_t		cg_visRefDist;
+extern	vmCvar_t		cg_hudEaseDown;
+extern	vmCvar_t		cg_hudEaseUp;
+extern	vmCvar_t		cg_hudTrailHold;
+extern	vmCvar_t		cg_hudTrailDrain;
+extern	vmCvar_t		cg_hudFlashMs;
+extern	vmCvar_t		cg_hudEdgeMs;
 extern	vmCvar_t		cg_damageIndicator;
 extern	vmCvar_t		cg_threatCues;
 extern	vmCvar_t		cg_dynamicCrosshair;
@@ -787,6 +794,26 @@ void CG_DrawString( float x, float y, const char *string,
 void CG_PrintInterfaceGraphics(int min,int max);
 void CG_DrawNumField (int x, int y, int width, int value,int charWidth,int charHeight,int style,qboolean zeroFill);
 void CG_DrawProportionalString( int x, int y, const char* str, int style, vec4_t color, float aspectCorrection=1.0f);
+
+// JKEnhanced: a menu item the code draws into (wheel, gadgets, HUD). Centre and size in 640x480 units.
+typedef struct
+{
+	qboolean	found;
+	float		x, y;
+	float		w, h;
+	vec4_t		color;
+	qhandle_t	shader;
+	int			font;		// the item's `font`, 0 = none (numbers use the small font)
+	int			special;	// the item's `special`, rounded, 0 = none (a _bar: points per pill)
+	int			align;		// the item's textalign: 0 left, 1 centre, 2 right (numbers line up to that edge)
+} hudSlot_t;
+
+// JKEnhanced HUD (cg_hud.cpp): the "hud" menu family in ui/hud.menu
+qboolean	CG_HudActive( void );
+// a rounded bar from pill art (round ends kept, middle stretched); see cg_hud.cpp
+void		CG_HudPill( qhandle_t shader, float x0, float y0, float w, float h, const vec4_t color );
+int			CG_HudSlot( const char *item, hudSlot_t *out );	// 1 found, 0 not in any HUD menu, -1 placed but not shown now
+void		CG_DrawNewHud( centity_t *cent );
 
 
 void CG_DrawStringExt( int x, int y, const char *string, const float *setColor,
@@ -1289,6 +1316,11 @@ int		cgi_UI_GetMenuInfo(char *menuFile,int *x,int *y,int *w,int *h);
 void	cgi_UI_Menu_Paint( void *menu, qboolean force );
 void	*cgi_UI_GetMenuByName( const char *menu );
 int		cgi_MouseCapture( int mode, int *dx, int *dy );
+int		cgi_UI_GetMenuItemFont( const char *menuFile, const char *itemName );
+int		cgi_UI_GetMenuItemSpecial( const char *menuFile, const char *itemName );
+int		cgi_UI_GetMenuItemAlign( const char *menuFile, const char *itemName );
+void	cgi_R_Font_DrawStringF( float ox, float oy, const char *text, const float *rgba, const int setIndex, int iMaxPixelWidth, const float scale, const float aspectCorrection );
+void	cgi_R_Font_InkBounds( const char *text, const int iFontIndex, const float scale, const float aspectCorrection, float *bounds );
 
 
 void	SetWeaponSelectTime(void);

@@ -218,6 +218,71 @@ float AI_SightRating( gentity_t *npc, gentity_t *target, qboolean *instant )
 
 /*
 -------------------------
+AI_PlayerVisibility
+
+  The HUD meter's number. The same terms as AI_SightRating, for a guard refDist away who is
+  looking straight at you (so the observer's own view angle and range are fixed): light,
+  water/fog, movement, turning, crouching, difficulty. Divided by REALIZE_THRESHOLD, so 1 is
+  where they're sure.
+-------------------------
+*/
+float AI_PlayerVisibility( gentity_t *ent, float refDist, qboolean *hidden )
+{
+	*hidden = qfalse;
+	if ( !ent || !ent->client || ent->health <= 0 )
+	{
+		return 0.0f;
+	}
+	if ( (ent->flags&FL_NOTARGET) || (ent->s.eFlags&EF_NODRAW) )
+	{
+		*hidden = qtrue;
+		return 0.0f;
+	}
+	const float	lightScale	= g_stealthLightScale ? g_stealthLightScale->value : 1.0f;
+	const float	light_level	= ( ent->lightLevel / MAX_LIGHT_INTENSITY ) * lightScale;
+	if ( light_level < MIN_LIGHT_THRESHOLD )
+	{
+		*hidden = qtrue;
+		return 0.0f;
+	}
+	const float	dist_rating		= Com_Clamp( 0.0f, 1.0f, refDist / MAX_VIEW_DIST );
+	float		speed_rating	= VectorLength( ent->client->ps.velocity ) / MAX_VIEW_SPEED;
+	const float	turning_rating	= AngleDelta( ent->client->ps.viewangles[PITCH], ent->lastAngles[PITCH] )/180.0f + AngleDelta( ent->client->ps.viewangles[YAW], ent->lastAngles[YAW] )/180.0f;
+	if ( speed_rating > 1.0f )
+	{
+		speed_rating = 1.0f;
+	}
+
+	//dead centre of their view: the full FOV term
+	float rating = DISTANCE_SCALE * ( 1.0f - dist_rating ) + FOV_SCALE + ( light_level - 0.5f ) * LIGHT_SCALE;
+
+	vec3_t		org = { ent->currentOrigin[0], ent->currentOrigin[1], ent->currentOrigin[2] + ent->maxs[2] - 4 };
+	const int	contents = gi.pointcontents( org, ent->s.number );
+	if ( contents&CONTENTS_WATER )
+	{//(as seen from out of the water)
+		rating *= 1.0f - 0.35f;
+	}
+	else if ( contents&CONTENTS_FOG )
+	{
+		rating *= 1.0f - 0.15f;
+	}
+	rating += speed_rating * SPEED_SCALE;
+	rating += turning_rating * TURNING_SCALE;
+	if ( (ent->client->ps.pm_flags&PMF_DUCKED) || ent->client->usercmd.upmove < 0 )
+	{
+		rating *= 0.6f;
+	}
+	rating *= 0.8f + 0.2f * G_DifficultyLevel();
+	return Q_max( 0.0f, rating ) / REALIZE_THRESHOLD;
+}
+
+float AI_VisibilityNoticeFrac( void )
+{
+	return CAUTIOUS_THRESHOLD / REALIZE_THRESHOLD;
+}
+
+/*
+-------------------------
 state changes
 -------------------------
 */

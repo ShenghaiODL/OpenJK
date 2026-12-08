@@ -54,6 +54,11 @@ const char	*AI_AwareStateName( int state );
 qboolean	NPC_CheckEnemyStealth( gentity_t *target );
 qboolean	NPC_CheckPlayerTeamStealth( void );
 
+// HUD visibility meter: how visible ent is to a guard refDist away looking straight at them,
+// using AI_SightRating's terms. 1 = they realize; *hidden = too dark to be seen at all.
+float		AI_PlayerVisibility( gentity_t *ent, float refDist, qboolean *hidden );
+float		AI_VisibilityNoticeFrac( void );	// where they start to notice, on that scale
+
 // dragging a body (corpse or knocked out) by the player's +use
 void		G_BodyDragThink( gentity_t *body );
 

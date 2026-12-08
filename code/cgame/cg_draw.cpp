@@ -1895,20 +1895,18 @@ static int CG_GatherStatusIcons( const centity_t *cent, statusIcon_t *out, int m
 }
 
 #define MAX_STATUS_ICONS	8
-static void CG_DrawStatusBar( const centity_t *cent, float defaultX, float defaultY )
+// the icons in a row from (x,y), icon height h, dir -1 grows left / 1 right; at most maxCount
+void CG_DrawStatusRow( const centity_t *cent, float x, float y, float h, float dir, int maxCount )
 {
 	statusIcon_t	icons[MAX_STATUS_ICONS];
-	const int		num = CG_GatherStatusIcons( cent, icons, MAX_STATUS_ICONS );
-	if ( !num )
+	const int		num = Q_min( maxCount, CG_GatherStatusIcons( cent, icons, MAX_STATUS_ICONS ) );
+	if ( num <= 0 )
 	{
 		return;
 	}
-	const float	h = ( cg_statusBarSize.value > 0 ) ? cg_statusBarSize.value : 20.0f;
 	const float	w = h * cgs.widthRatioCoef;	//square on any aspect
 	const float	step = w + 2.0f * cgs.widthRatioCoef;
-	const float	x = ( cg_statusBarX.value >= 0 ) ? cg_statusBarX.value : defaultX;
-	const float	y = ( cg_statusBarY.value >= 0 ) ? cg_statusBarY.value : defaultY;
-	const float	dir = cg_statusBarDir.integer ? 1.0f : -1.0f;
+	const float	ts = h / 20.0f;					//the seconds text scales with the icon
 	for ( int i = 0; i < num; i++ )
 	{
 		const float ix = x + dir * i * step;
@@ -1916,12 +1914,20 @@ static void CG_DrawStatusBar( const centity_t *cent, float defaultX, float defau
 		CG_DrawPic( ix, y, w, h, icons[i].icon );
 		if ( icons[i].text[0] )
 		{
-			const int	cw = (int)( 6 * cgs.widthRatioCoef ), ch = 8;
+			const int	cw = Q_max( 3, (int)( 6 * ts * cgs.widthRatioCoef ) ), ch = Q_max( 4, (int)( 8 * ts ) );
 			const int	len = (int)strlen( icons[i].text );
 			CG_DrawStringExt( (int)( ix + w - len * cw ), (int)( y + h - ch ), icons[i].text, colorTable[CT_WHITE], qtrue, qtrue, cw, ch );
 		}
 	}
 	cgi_R_SetColor( NULL );
+}
+
+static void CG_DrawStatusBar( const centity_t *cent, float defaultX, float defaultY )
+{
+	const float	h = ( cg_statusBarSize.value > 0 ) ? cg_statusBarSize.value : 20.0f;
+	const float	x = ( cg_statusBarX.value >= 0 ) ? cg_statusBarX.value : defaultX;
+	const float	y = ( cg_statusBarY.value >= 0 ) ? cg_statusBarY.value : defaultY;
+	CG_DrawStatusRow( cent, x, y, h, cg_statusBarDir.integer ? 1.0f : -1.0f, MAX_STATUS_ICONS );
 }
 
 /*
@@ -1932,9 +1938,11 @@ Top center: the boss's name, their health split at the stage lines (a pale trail
 and a thin guard bar under it that flashes when the guard breaks. It shimmers while they're
 untouchable mid stage break. The game side (G_BossBarInfo) picks who to show; it fades in and out.
 cg_bossBar 0 hides it; cg_bossBarY (top, HUD units), cg_bossBarWidth (bar width at 4:3).
+The new HUD passes its boss_name / boss_bar / boss_guard placeholders (NULL = the built-in place);
+returns how faded in it is (0 = not shown).
 ================
 */
-static void CG_DrawBossBar( void )
+float CG_DrawBossBarAt( const hudSlot_t *nameS, const hudSlot_t *barS, const hudSlot_t *guardS )
 {
 	static bossBarInfo_t	last;
 	static float			alpha = 0.0f;
@@ -1960,7 +1968,7 @@ static void CG_DrawBossBar( void )
 		if ( alpha <= 0.0f )
 		{
 			lastEnt = -1;
-			return;
+			return 0.0f;
 		}
 	}
 	const bossBarInfo_t	*b = &last;
@@ -1975,10 +1983,32 @@ static void CG_DrawBossBar( void )
 		trail = Q_max( (float)b->health, trail - b->maxHealth * cg.frametime / 1500.0f );
 	}
 
-	const float	barW = ( cg_bossBarWidth.value > 0 ? cg_bossBarWidth.value : 240.0f ) * cgs.widthRatioCoef;
-	const float	barH = 8.0f;
-	const float	x = ( SCREEN_WIDTH - barW ) * 0.5f;
-	const float	y = ( cg_bossBarY.value >= 0 ) ? cg_bossBarY.value + 12.0f : 36.0f;	//the name sits above
+	//where: the HUD's placeholders, or the built-in place (top centre)
+	float	barW = ( cg_bossBarWidth.value > 0 ? cg_bossBarWidth.value : 240.0f ) * cgs.widthRatioCoef;
+	float	barH = 8.0f;
+	float	x = ( SCREEN_WIDTH - barW ) * 0.5f;
+	float	y = ( cg_bossBarY.value >= 0 ) ? cg_bossBarY.value + 12.0f : 36.0f;	//the name sits above
+	if ( barS && barS->found )
+	{
+		barW = barS->w;
+		barH = barS->h;
+		x = barS->x - barW * 0.5f;
+		y = barS->y - barH * 0.5f;
+	}
+	float	gx = x, gw = barW, gy = y + barH + 2.0f, gh = 3.0f;
+	if ( guardS && guardS->found )
+	{
+		gw = guardS->w;
+		gh = guardS->h;
+		gx = guardS->x - gw * 0.5f;
+		gy = guardS->y - gh * 0.5f;
+	}
+	float	nameX = x + barW * 0.5f, nameY = y - 14.0f;
+	if ( nameS && nameS->found )
+	{
+		nameX = nameS->x;
+		nameY = nameS->y - nameS->h * 0.5f;
+	}
 
 	vec4_t	back = { 0.0f, 0.0f, 0.0f, 0.55f * alpha };
 	vec4_t	frame = { 0.8f, 0.8f, 0.8f, 0.6f * alpha };
@@ -1986,16 +2016,32 @@ static void CG_DrawBossBar( void )
 	vec4_t	trailCol = { 0.95f, 0.85f, 0.55f, 0.75f * alpha };
 	vec4_t	tick = { 1.0f, 1.0f, 1.0f, 0.7f * alpha };
 	vec4_t	nameCol = { 1.0f, 1.0f, 1.0f, alpha };
-
-	if ( b->recovering )
-	{//untouchable: the fill shimmers
-		const float s = 0.5f + 0.5f * sin( cg.time * 0.012f );
-		fill[0] = 0.72f + 0.28f * s;
-		fill[1] = 0.1f + 0.5f * s;
-		fill[2] = 0.08f + 0.5f * s;
+	vec4_t	guardBase = { 0.55f, 0.75f, 1.0f, 0.9f };
+	if ( barS && barS->found )
+	{
+		VectorCopy( barS->color, fill );
+		fill[3] = barS->color[3] * alpha;
+	}
+	if ( nameS && nameS->found )
+	{
+		VectorCopy( nameS->color, nameCol );
+		nameCol[3] = nameS->color[3] * alpha;
+	}
+	if ( guardS && guardS->found )
+	{
+		VectorCopy4( guardS->color, guardBase );
 	}
 
-	CG_DrawProportionalString( (int)( SCREEN_WIDTH * 0.5f ), (int)( y - 14.0f ), b->name, UI_CENTER|UI_SMALLFONT|UI_DROPSHADOW, nameCol, cgs.widthRatioCoef );
+	if ( b->recovering )
+	{//untouchable: the fill shimmers toward white
+		const float s = 0.5f + 0.5f * sin( cg.time * 0.012f );
+		for ( int c = 0; c < 3; c++ )
+		{
+			fill[c] = fill[c] + ( 1.0f - fill[c] ) * 0.55f * s;
+		}
+	}
+
+	CG_DrawProportionalString( (int)nameX, (int)nameY, b->name, UI_CENTER|UI_SMALLFONT|UI_DROPSHADOW, nameCol, cgs.widthRatioCoef );
 
 	CG_FillRect( x, y, barW, barH, back );
 	const float healthFrac = Com_Clamp( 0.0f, 1.0f, (float)b->health / b->maxHealth );
@@ -2014,9 +2060,7 @@ static void CG_DrawBossBar( void )
 
 	if ( b->guardMax > 0 )
 	{//guard, just under it
-		const float	gy = y + barH + 2.0f;
-		const float	gh = 3.0f;
-		vec4_t		guardCol = { 0.55f, 0.75f, 1.0f, 0.9f * alpha };
+		vec4_t		guardCol = { guardBase[0], guardBase[1], guardBase[2], guardBase[3] * alpha };
 		if ( b->guardBroken )
 		{
 			const float s = 0.5f + 0.5f * sin( cg.time * 0.025f );
@@ -2024,15 +2068,21 @@ static void CG_DrawBossBar( void )
 			guardCol[1] = 0.45f + 0.3f * s;
 			guardCol[2] = 0.1f;
 			guardCol[3] = ( 0.4f + 0.6f * s ) * alpha;
-			CG_FillRect( x, gy, barW, gh, guardCol );
+			CG_FillRect( gx, gy, gw, gh, guardCol );
 		}
 		else
 		{
-			CG_FillRect( x, gy, barW, gh, back );
-			CG_FillRect( x, gy, barW * Com_Clamp( 0.0f, 1.0f, (float)b->guard / b->guardMax ), gh, guardCol );
+			CG_FillRect( gx, gy, gw, gh, back );
+			CG_FillRect( gx, gy, gw * Com_Clamp( 0.0f, 1.0f, (float)b->guard / b->guardMax ), gh, guardCol );
 		}
 	}
 	cgi_R_SetColor( NULL );
+	return alpha;
+}
+
+static void CG_DrawBossBar( void )
+{
+	CG_DrawBossBarAt( NULL, NULL, NULL );
 }
 
 extern void WorkshopDrawClientsideInformation();
@@ -2605,7 +2655,15 @@ static void CG_DrawStats( void )
 
 	if (( drawHud ) && ( cg_drawHUD.integer ))
 	{
-		CG_DrawHUD( cent );
+		if ( CG_HudActive() )
+		{//JKEnhanced: the "hud" menu family (cg_hud.cpp)
+			WorkshopDrawClientsideInformation();
+			CG_DrawNewHud( cent );
+		}
+		else
+		{
+			CG_DrawHUD( cent );
+		}
 	}
 }
 
@@ -2817,60 +2875,6 @@ void CG_DrawDuelTargetBars( void )
 	}
 }
 
-// Perfect-parry cooldown bar -- placeholder HUD element, deliberately self-contained (own fixed
-// screen position, no data-driven HUD-asset plumbing) so it's a one-line change to relocate/restyle
-// once the full HUD rework happens. Hidden entirely once the cooldown is up, to stay unobtrusive.
-void CG_DrawParryCooldownBar( const centity_t *cent )
-{
-	if ( !cent || !cent->gent || !cent->gent->client )
-	{
-		return;
-	}
-	// Read the live game-side ps directly rather than cg.snap->ps -- this SP build still routes
-	// playerState_t through the client/server snapshot delta whitelist (playerStateFields[] in
-	// msg.cpp), and custom fields like this one were never added to it, so cg.snap->ps would always
-	// be stale. game+cgame share one process here, so dereferencing the real entity is safe and is
-	// the same trick CG_DrawForcePower already uses (cent->gent->client->ps.forcePowersKnown).
-	playerState_t *ps = &cent->gent->client->ps;
-	if ( ps->weapon != WP_SABER || ps->perfectParryDebounce <= cg.time )
-	{
-		return;
-	}
-
-	extern cvar_t *g_perfectParryCooldownSaber;
-	extern cvar_t *g_perfectParryCooldownMissile;
-	qboolean missileThreat = (qboolean)( ( cg.time - ps->lastNearbyMissileTime ) < 300 );
-	int cooldownDuration = missileThreat ? g_perfectParryCooldownMissile->integer : g_perfectParryCooldownSaber->integer;
-	if ( cooldownDuration <= 0 )
-	{
-		return;
-	}
-
-	float percent = (float)( ps->perfectParryDebounce - cg.time ) / (float)cooldownDuration;
-	if ( percent > 1.0f )
-	{
-		percent = 1.0f;
-	}
-	else if ( percent < 0.0f )
-	{
-		percent = 0.0f;
-	}
-
-	const float barW = 100.0f;
-	const float barH = 6.0f;
-	const float x = 320.0f - (barW*0.5f);
-	const float y = 440.0f;
-	//bar fills back up as the cooldown counts down -- empty right after a parry attempt, full once ready
-	const float filled = (1.0f-percent) * barW;
-
-	vec4_t emptyColor = { 0.5f, 0.5f, 0.5f, 0.5f };
-	vec4_t fillColor = { 0.2f, 0.6f, 1.0f, 0.7f };
-
-	CG_DrawRect( x, y, barW, barH, 1.0f, colorTable[CT_BLACK] );
-	CG_FillRect( x+1.0f, y+1.0f, filled-1.0f, barH-1.0f, fillColor );
-	CG_FillRect( x+filled, y+1.0f, barW-filled-1.0f, barH-1.0f, emptyColor );
-}
-
 #define HEALTHBARRANGE 422
 void CG_AddHealthBarEnt( int entNum )
 {
@@ -2983,26 +2987,99 @@ void CG_DrawAwareness( void )
 -------------------------
 CG_DrawLightMeter
 
-  While crouched: how lit you are, as a bar above the bottom edge. Dark = safe.
+  While crouched: how visible you are to enemies (AI_PlayerVisibility: light, crouch, movement,
+  water and fog, as seen by a guard cg_visRefDist away). The bar fills toward the point where
+  they realize you're there; a tick marks where they start to notice. In the dark (below the
+  sight threshold) it empties and turns the "hidden" colour.
+  New HUD placeholders: vis_bar (the bar, forecolor = fill when nearly safe), vis_back,
+  vis_notice (the tick: its width and colour), vis_hidden (forecolor: the back's tint while
+  hidden). Menu hud_stealth, if there is one, is painted behind it.
 -------------------------
 */
 extern qboolean PM_InKnockDown( playerState_t *ps );
 extern qboolean PM_InRoll( playerState_t *ps );
 void CG_DrawLightMeter( void )
 {
+	static float shown = 0.0f;
 	gentity_t *pl = &g_entities[0];
 	if ( !pl->client || !(pl->client->ps.pm_flags&PMF_DUCKED) || cg.zoomMode
 		|| PM_InKnockDown( &pl->client->ps ) || PM_InRoll( &pl->client->ps ) )
 	{//crouching only - a knockdown, get-up or roll also sets PMF_DUCKED
+		shown = 0.0f;
 		return;
 	}
-	const float frac = Com_Clamp( 0.0f, 1.0f, pl->lightLevel / 255.0f );
-	const float w = 80.0f, h = 6.0f;
-	const float x = 320.0f - w * 0.5f, y = 450.0f;//(under the parry cooldown bar at 440, not on top of it)
-	vec4_t back = { 0.0f, 0.0f, 0.0f, 0.5f };
-	vec4_t fill = { 0.3f + 0.7f * frac, 0.9f - 0.6f * frac, 0.3f, 0.8f };
-	CG_FillRect( x - 1, y - 1, w + 2, h + 2, back );
-	CG_FillRect( x, y, w * frac, h, fill );
+	qboolean hidden;
+	const float vis = AI_PlayerVisibility( pl, cg_visRefDist.value, &hidden );
+	shown += ( vis - shown ) * Com_Clamp( 0.0f, 1.0f, cg.frametime / 150.0f );//no flicker
+	const float frac = Com_Clamp( 0.0f, 1.0f, shown );
+	const float notice = AI_VisibilityNoticeFrac();
+
+	//where: the HUD's placeholders, or the built-in place (bottom centre, under the parry bar)
+	hudSlot_t bar, back, tick, hid;
+	if ( CG_HudSlot( "vis_bar", &bar ) != 1 )
+	{
+		bar.found = qtrue;
+		bar.x = 320.0f;
+		bar.y = 453.0f;
+		bar.w = 80.0f * cgs.widthRatioCoef;
+		bar.h = 6.0f;
+		bar.shader = 0;
+		VectorSet4( bar.color, 0.3f, 0.9f, 0.3f, 0.8f );
+	}
+	if ( CG_HudSlot( "vis_back", &back ) != 1 )
+	{
+		back = bar;
+		back.w += 2.0f;
+		back.h += 2.0f;
+		back.shader = 0;
+		VectorSet4( back.color, 0.0f, 0.0f, 0.0f, 0.5f );
+	}
+	if ( CG_HudSlot( "vis_notice", &tick ) != 1 )
+	{
+		tick.w = 1.0f;
+		VectorSet4( tick.color, 1.0f, 1.0f, 1.0f, 0.7f );
+	}
+	if ( CG_HudSlot( "vis_hidden", &hid ) != 1 )
+	{
+		VectorSet4( hid.color, 0.15f, 0.25f, 0.6f, 0.8f );
+	}
+	if ( CG_HudActive() )
+	{
+		void *menu = cgi_UI_GetMenuByName( "hud_stealth" );
+		if ( menu )
+		{
+			cgi_UI_Menu_Paint( menu, qtrue );
+		}
+	}
+
+	const float x0 = bar.x - bar.w * 0.5f, y0 = bar.y - bar.h * 0.5f;
+	if ( back.shader )
+	{//rounded, like the Force bar
+		CG_HudPill( back.shader, back.x - back.w * 0.5f, back.y - back.h * 0.5f, back.w, back.h, hidden ? hid.color : back.color );
+	}
+	else
+	{
+		CG_FillRect( back.x - back.w * 0.5f, back.y - back.h * 0.5f, back.w, back.h, hidden ? hid.color : back.color );
+	}
+	if ( !hidden && frac > 0.0f )
+	{//from the bar's colour (safe) to red (they'll see you)
+		vec4_t fill;
+		const float t = Com_Clamp( 0.0f, 1.0f, ( frac - notice * 0.5f ) / ( 1.0f - notice * 0.5f ) );
+		fill[0] = bar.color[0] + ( 1.0f - bar.color[0] ) * t;
+		fill[1] = bar.color[1] * ( 1.0f - t ) + 0.2f * t;
+		fill[2] = bar.color[2] * ( 1.0f - t ) + 0.15f * t;
+		fill[3] = bar.color[3];
+		if ( bar.shader )
+		{
+			CG_HudPill( bar.shader, x0, y0, bar.w * frac, bar.h, fill );
+		}
+		else
+		{
+			CG_FillRect( x0, y0, bar.w * frac, bar.h, fill );
+		}
+	}
+	const float tw = Q_max( 1.0f, tick.w );
+	CG_FillRect( x0 + bar.w * notice - tw * 0.5f, y0 - 1.0f, tw, bar.h + 2.0f, tick.color );
 }
 
 void CG_DrawAIDebug( void )
@@ -5034,14 +5111,17 @@ static void CG_Draw2D( void )
 			//CG_DrawIconBackground();
 		}
 
-		CG_DrawWeaponSelect();
+		const qboolean newHud = CG_HudActive();	//the new HUD shows weapon, item and power itself: no select bars
+		if ( !newHud )
+		{
+			CG_DrawWeaponSelect();
+		}
 
 		if ( cg.zoomMode == 0 )
 		{
 			CG_DrawStats();
 		}
 		CG_DrawAmmoWarning();
-		CG_DrawParryCooldownBar( cent );
 		CG_DrawDamageIndicators();
 		CG_DrawThreatMarkers();
 
@@ -5056,9 +5136,11 @@ static void CG_Draw2D( void )
 
 		CG_RunRocketLocking();
 
-		CG_DrawInventorySelect();
-
-		CG_DrawForceSelect();
+		if ( !newHud )
+		{
+			CG_DrawInventorySelect();
+			CG_DrawForceSelect();
+		}
 
 		extern void CG_DrawGadgets( void );	// JKEnhanced 4C
 		CG_DrawGadgets();

@@ -218,6 +218,7 @@ set(SPGameCGameFiles
 	"${SPDir}/cgame/cg_ents.cpp"
 	"${SPDir}/cgame/cg_event.cpp"
 	"${SPDir}/cgame/cg_headers.cpp"
+	"${SPDir}/cgame/cg_hud.cpp"
 	"${SPDir}/cgame/cg_info.cpp"
 	"${SPDir}/cgame/cg_lights.cpp"
 	"${SPDir}/cgame/cg_localents.cpp"

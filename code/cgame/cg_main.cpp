@@ -271,6 +271,13 @@ vmCvar_t	cg_drawAmmoWarning;
 vmCvar_t	cg_drawCrosshair;
 vmCvar_t	cg_drawAwareness;
 vmCvar_t	cg_drawLightMeter;
+vmCvar_t	cg_visRefDist;
+vmCvar_t	cg_hudEaseDown;
+vmCvar_t	cg_hudEaseUp;
+vmCvar_t	cg_hudTrailHold;
+vmCvar_t	cg_hudTrailDrain;
+vmCvar_t	cg_hudFlashMs;
+vmCvar_t	cg_hudEdgeMs;
 vmCvar_t	cg_damageIndicator;
 vmCvar_t	cg_threatCues;
 vmCvar_t	cg_wheelSensitivity;
@@ -450,6 +457,14 @@ static cvarTable_t cvarTable[] = {
 	{ &cg_drawCrosshair, "cg_drawCrosshair", "1", CVAR_ARCHIVE },
 	{ &cg_drawAwareness, "cg_drawAwareness", "1", CVAR_ARCHIVE },	// "?" / "!" over enemies who are onto you
 	{ &cg_drawLightMeter, "cg_drawLightMeter", "1", CVAR_ARCHIVE },	// how lit you are while crouched
+	{ &cg_visRefDist, "cg_visRefDist", "384", CVAR_ARCHIVE },	// the visibility meter rates you as seen by a guard this far away
+	// HUD meter motion (cg_hud.cpp), read live
+	{ &cg_hudEaseDown, "cg_hudEaseDown", "14", CVAR_ARCHIVE },	// how fast a bar follows a drop (per second)
+	{ &cg_hudEaseUp, "cg_hudEaseUp", "5", CVAR_ARCHIVE },		// ...and a rise
+	{ &cg_hudTrailHold, "cg_hudTrailHold", "450", CVAR_ARCHIVE },	// ms the lost chunk waits before draining
+	{ &cg_hudTrailDrain, "cg_hudTrailDrain", "0.6", CVAR_ARCHIVE },	// share of the bar the trail drains per second
+	{ &cg_hudFlashMs, "cg_hudFlashMs", "250", CVAR_ARCHIVE },	// hit flash fade (ms)
+	{ &cg_hudEdgeMs, "cg_hudEdgeMs", "400", CVAR_ARCHIVE },		// edge brightening after a change (ms)
 	{ &cg_damageIndicator, "cg_damageIndicator", "1", CVAR_ARCHIVE },	// JKEnhanced: red marks around the crosshair pointing at whoever just hit you
 	{ &cg_wheelSensitivity, "cg_wheelSensitivity", "1", CVAR_ARCHIVE },	// JKEnhanced 4C: wheel cursor speed
 	{ &cg_wheelTapMs, "cg_wheelTapMs", "200", CVAR_ARCHIVE },	// JKEnhanced 4C: +wheel released sooner holsters; held this long opens the wheel (0 = open at once)
@@ -5017,14 +5032,7 @@ code draws the icons into these hidden placeholder items (visible 0), read by na
 The cursor picks the slot whose icon is in the direction it points.
 Without the file, the built-in look is used.
 */
-typedef struct
-{
-	qboolean	found;
-	float		x, y;		// centre, 640x480 units
-	float		w, h;
-	vec4_t		color;
-	qhandle_t	shader;
-} wheelSlot_t;
+typedef hudSlot_t wheelSlot_t;	// centre, 640x480 units (cg_local.h)
 
 
 static qboolean CG_WheelSlot( const char *menu, const char *item, wheelSlot_t *out )
@@ -5427,33 +5435,28 @@ void CG_DrawWheel( void )
 
 /*
 ===============================================================================
-JKEnhanced 4C: gadget bar
+JKEnhanced: selected Force power icon
 
-Always on screen with the HUD: the selected Force power, the selected item and the grenade the
-quick throw would use, with counts and the throw's cooldown.
-Look: ui/gadgets.menu, menu "gadgets". The menu is painted (frames, labels), then the code draws
-into these hidden placeholders (visible 0), read by name:
-- power, item, grenade: icon position, size and tint (alpha = brightness)
-- item_count, grenade_count: the count's position and colour; its height sets the text size
-- grenade_cool: drawn over the grenade icon while the throw cools down, shrinking away
-  (its background, or a plain fill of its forecolor)
-- power_off: tint of the power icon when there isn't enough Force for it (forecolor only)
-Without the file, a built-in row sits above the right-hand HUD.
+The rest of the old gadget bar (item, grenade, quick throw cooldown) is gone (2026-12-04).
+Placeholders, read by name: the HUD's (cg_hud.cpp) first, then ui/gadgets.menu (old HUD only):
+- power: icon position, size and tint (alpha = brightness)
+- power_off: tint when there isn't enough Force for it (forecolor only)
+Without either, the icon sits above the right-hand HUD.
 ===============================================================================
 */
-extern int G_QuickThrowWeapon( const gentity_t *ent );
-extern int quickThrowReadyTime, quickThrowStartTime;
 extern int forcePowerNeeded[NUM_FORCE_POWERS];
 
 #define GADGET_ICON		22.0f	// built-in look, 480-line units
 
-// a count drawn at the top left of its placeholder, sized to its height
-static void CG_GadgetCount( const wheelSlot_t *s, int n )
+// a gadget placeholder: the HUD's first, then gadgets.menu. -1: the HUD has it, but not on show now
+static int CG_GadgetSlot( const char *item, wheelSlot_t *out )
 {
-	const int fh = cgi_R_Font_HeightPixels( cgs.media.qhFontSmall, 1.0f );
-	const float scale = ( fh > 0 ) ? s->h / fh : 0.5f;
-	cgi_R_Font_DrawString( (int)( s->x - s->w * 0.5f ), (int)( s->y - s->h * 0.5f ), va( "%d", n ),
-		s->color, cgs.media.qhFontSmall, -1, scale, cgs.widthRatioCoef );
+	const int r = CG_HudSlot( item, out );
+	if ( r != 0 )
+	{
+		return r;
+	}
+	return CG_WheelSlot( "gadgets", item, out ) ? 1 : 0;
 }
 
 void CG_DrawGadgets( void )
@@ -5466,99 +5469,40 @@ void CG_DrawGadgets( void )
 	{
 		return;	// controlling a droid or a turret
 	}
-
-	// what to show
-	int power = -1;
-	if ( cg.forcepowerSelect >= 0 && cg.forcepowerSelect < MAX_SHOWPOWERS && ForcePower_Valid( cg.forcepowerSelect )
-		&& force_icons[showPowers[cg.forcepowerSelect]] )
-	{
-		power = showPowers[cg.forcepowerSelect];
-	}
-	int item = -1;
-	if ( cg.inventorySelect >= 0 && cg.inventorySelect < INV_MAX && CG_InventorySelectable( cg.inventorySelect )
-		&& inv_icons[cg.inventorySelect] )
-	{
-		item = cg.inventorySelect;
-	}
-	const int grenade = G_QuickThrowWeapon( &g_entities[0] );
-	if ( grenade != WP_NONE )
-	{
-		CG_RegisterWeapon( grenade );
-	}
-	if ( power < 0 && item < 0 && grenade == WP_NONE )
+	if ( cg.forcepowerSelect < 0 || cg.forcepowerSelect >= MAX_SHOWPOWERS || !ForcePower_Valid( cg.forcepowerSelect )
+		|| !force_icons[showPowers[cg.forcepowerSelect]] )
 	{
 		return;
 	}
+	const int power = showPowers[cg.forcepowerSelect];
 
-	// the layout: from the menu, or built in (a row above the right-hand HUD)
-	void *menu = cgi_UI_GetMenuByName( "gadgets" );
-	wheelSlot_t sPower, sItem, sGrenade, sItemCount, sGrenadeCount, sCool, sPowerOff;
-	memset( &sCool, 0, sizeof( sCool ) );
+	wheelSlot_t sPower, sPowerOff;
 	memset( &sPowerOff, 0, sizeof( sPowerOff ) );
-	const float xs = cgs.widthRatioCoef;
-	const float y = 352.0f;
-	const float step = ( GADGET_ICON + 6.0f ) * xs;
-	const float x0 = SCREEN_WIDTH - 14.0f * xs - GADGET_ICON * 0.5f * xs;
-	if ( !menu || !CG_WheelSlot( "gadgets", "grenade", &sGrenade ) )	CG_WheelSlotDefault( &sGrenade, x0, y, GADGET_ICON, 0.9f );
-	if ( !menu || !CG_WheelSlot( "gadgets", "item", &sItem ) )			CG_WheelSlotDefault( &sItem, x0 - step, y, GADGET_ICON, 0.9f );
-	if ( !menu || !CG_WheelSlot( "gadgets", "power", &sPower ) )		CG_WheelSlotDefault( &sPower, x0 - step * 2, y, GADGET_ICON, 0.9f );
-	if ( !menu || !CG_WheelSlot( "gadgets", "item_count", &sItemCount ) )
+	const int r = CG_GadgetSlot( "power", &sPower );
+	if ( r < 0 )
 	{
-		CG_WheelSlotDefault( &sItemCount, sItem.x + 7.0f * xs, sItem.y + 9.0f, 8.0f, 1.0f );
-		VectorSet4( sItemCount.color, 0.6f, 0.8f, 1.0f, 1.0f );
+		return;
 	}
-	if ( !menu || !CG_WheelSlot( "gadgets", "grenade_count", &sGrenadeCount ) )
+	if ( r == 0 )
 	{
-		CG_WheelSlotDefault( &sGrenadeCount, sGrenade.x + 7.0f * xs, sGrenade.y + 9.0f, 8.0f, 1.0f );
-		VectorSet4( sGrenadeCount.color, 0.6f, 0.8f, 1.0f, 1.0f );
+		const float xs = cgs.widthRatioCoef;
+		CG_WheelSlotDefault( &sPower, SCREEN_WIDTH - 14.0f * xs - GADGET_ICON * 0.5f * xs, 352.0f, GADGET_ICON, 0.9f );
 	}
-	if ( !menu || !CG_WheelSlot( "gadgets", "grenade_cool", &sCool ) )
-	{
-		CG_WheelSlotDefault( &sCool, sGrenade.x, sGrenade.y, GADGET_ICON, 0.6f );
-		VectorSet4( sCool.color, 0.0f, 0.0f, 0.0f, 0.6f );
-	}
-	if ( !menu || !CG_WheelSlot( "gadgets", "power_off", &sPowerOff ) )
+	if ( CG_GadgetSlot( "power_off", &sPowerOff ) <= 0 )
 	{
 		VectorSet4( sPowerOff.color, 0.5f, 0.5f, 0.5f, 0.45f );
 	}
 
+	void *menu = CG_HudActive() ? NULL : cgi_UI_GetMenuByName( "gadgets" );
 	if ( menu )
 	{
 		cgi_UI_Menu_Paint( menu, qtrue );
 	}
 
-	// Force power: dimmed when there isn't enough Force to use it
-	if ( power >= 0 )
-	{
-		const qboolean afford = (qboolean)( cg.snap->ps.forcePower >= forcePowerNeeded[power] );
-		cgi_R_SetColor( afford ? sPower.color : sPowerOff.color );
-		CG_DrawPic( sPower.x - sPower.w * 0.5f, sPower.y - sPower.h * 0.5f, sPower.w, sPower.h, force_icons[power] );
-	}
-
-	// item and how many
-	if ( item >= 0 )
-	{
-		cgi_R_SetColor( sItem.color );
-		CG_DrawPic( sItem.x - sItem.w * 0.5f, sItem.y - sItem.h * 0.5f, sItem.w, sItem.h, inv_icons[item] );
-		CG_GadgetCount( &sItemCount, cg.snap->ps.inventory[item] );
-	}
-
-	// grenade, how many, and the cooldown shrinking away from the top
-	if ( grenade != WP_NONE && cg_weapons[grenade].weaponIcon )
-	{
-		cgi_R_SetColor( sGrenade.color );
-		CG_DrawPic( sGrenade.x - sGrenade.w * 0.5f, sGrenade.y - sGrenade.h * 0.5f, sGrenade.w, sGrenade.h, cg_weapons[grenade].weaponIcon );
-		CG_GadgetCount( &sGrenadeCount, cg.snap->ps.ammo[weaponData[grenade].ammoIndex] );
-		const int span = quickThrowReadyTime - quickThrowStartTime;
-		if ( span > 0 && level.time < quickThrowReadyTime && level.time >= quickThrowStartTime )
-		{
-			const float left = (float)( quickThrowReadyTime - level.time ) / span;
-			wheelSlot_t c = sCool;
-			c.h = sCool.h * left;
-			c.y = sCool.y + ( sCool.h - c.h ) * 0.5f;	// stays anchored to the bottom
-			CG_WheelSlotArt( &c, c.x, c.y, 1.0f );
-		}
-	}
+	// dimmed when there isn't enough Force to use it
+	const qboolean afford = (qboolean)( cg.snap->ps.forcePower >= forcePowerNeeded[power] );
+	cgi_R_SetColor( afford ? sPower.color : sPowerOff.color );
+	CG_DrawPic( sPower.x - sPower.w * 0.5f, sPower.y - sPower.h * 0.5f, sPower.w, sPower.h, force_icons[power] );
 	cgi_R_SetColor( NULL );
 }
 
