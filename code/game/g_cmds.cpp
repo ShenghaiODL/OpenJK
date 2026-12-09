@@ -186,10 +186,12 @@ void G_Give( gentity_t *ent, const char *name, const char *args, int argc )
 
 	if ( give_all || !Q_stricmp( name, "armor" ) || !Q_stricmp( name, "shield" ) )
 	{
+		//JKEnhanced: up to the shield cap (200, 100 on Jedi Master), not max health
+		const int maxArmor = ent->client->ps.stats[STAT_MAX_ARMOR] > 0 ? ent->client->ps.stats[STAT_MAX_ARMOR] : 200;
 		if ( argc == 3 )
-			ent->client->ps.stats[STAT_ARMOR] = Com_Clampi( 0, ent->client->ps.stats[STAT_MAX_HEALTH], atoi( args ) );
+			ent->client->ps.stats[STAT_ARMOR] = Com_Clampi( 0, maxArmor, atoi( args ) );
 		else
-			ent->client->ps.stats[STAT_ARMOR] = ent->client->ps.stats[STAT_MAX_HEALTH];
+			ent->client->ps.stats[STAT_ARMOR] = maxArmor;
 
 		if ( !give_all )
 			return;
@@ -218,7 +220,11 @@ void G_Give( gentity_t *ent, const char *name, const char *args, int argc )
 
 	if ( !give_all && !Q_stricmp( name, "weaponnum" ) )
 	{
-		ent->client->ps.weapons[ atoi(args) ] = 1;
+		const int w = atoi( args );
+		if ( w > WP_NONE && w < WP_NUM_WEAPONS )//(was unchecked: a bad number wrote past the array)
+		{
+			ent->client->ps.weapons[w] = 1;
+		}
 		return;
 	}
 
@@ -233,7 +239,7 @@ void G_Give( gentity_t *ent, const char *name, const char *args, int argc )
 
 	if ( give_all || !Q_stricmp( name, "ammo" ) )
 	{
-		int num = 999;
+		int num = -1;//JKEnhanced: each ammo type's max (was 999), like a full pickup
 		if ( argc == 3 )
 			num = Com_Clampi( -1, 999, atoi( args ) );
 		for ( i=AMMO_BLASTER; i<AMMO_MAX; i++ )
@@ -465,33 +471,14 @@ void Cmd_Undying_f (gentity_t *ent)
 	}
 
 	ent->flags ^= FL_UNDYING;
-	if (!(ent->flags & FL_UNDYING) )
+	msg = (ent->flags & FL_UNDYING) ? "undead mode ON\n" : "undead mode OFF\n";
+	//JKEnhanced: just the flag (damage stops at 1 health). The old 999 health filled the HUD with pills
+	//and made saber cuts read ten times too big. Also undo the 999 left by an old save.
+	if ( ent->client && ent->client->pers.maxHealth > 0 && ent->client->ps.stats[STAT_MAX_HEALTH] != ent->client->pers.maxHealth )
 	{
-		msg = "undead mode OFF\n";
-	}
-	else
-	{
-		int		max;
-		const char	*cmd;
-
-		cmd = gi.argv(1);
-		if ( cmd && atoi( cmd ) )
-		{
-			max = atoi( cmd );
-		}
-		else
-		{
-			max = 999;
-		}
-
-		ent->health = ent->max_health = max;
-
-		msg = "undead mode ON\n";
-
-		if ( ent->client )
-		{
-			ent->client->ps.stats[STAT_HEALTH] = ent->client->ps.stats[STAT_MAX_HEALTH] = 999;
-		}
+		ent->client->ps.stats[STAT_MAX_HEALTH] = ent->max_health = ent->client->pers.maxHealth;
+		ent->health = Q_min( ent->health, ent->max_health );
+		ent->client->ps.stats[STAT_HEALTH] = ent->health;
 	}
 
 	gi.SendServerCommand( ent-g_entities, "print \"%s\"", msg);

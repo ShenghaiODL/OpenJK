@@ -219,7 +219,7 @@ int forcePowerNeeded[NUM_FORCE_POWERS] =
 	15,//FP_PULL,//hold/duration
 	20,//FP_TELEPATHY,//instant
 	1,//FP_GRIP,//hold/duration - FIXME: 30?
-	1,//FP_LIGHTNING,//hold/duration
+	2,//FP_LIGHTNING,//hold/duration (JKEnhanced: was 1 - held lightning was too cheap for its caster)
 	20,//FP_SABERTHROW,
 	1,//FP_SABER_DEFENSE,
 	0,//FP_SABER_OFFENSE,
@@ -2595,12 +2595,8 @@ static saberCut_t WP_SaberCutResolve( gentity_t *attacker, gentity_t *victim, fl
 	{
 		const float frac = cut == CUT_GRAZE ? 0.12f : ( cut == CUT_LIMB ? 0.3f : G_Difficulty()->coreCutToPlayer );
 		const float scale = g_saberPlayerDamageScale ? g_saberPlayerDamageScale->value : 1.0f;
-		//(the real max, not the 999 the undying cheat sets)
-		int maxHealth = victim->client->ps.stats[STAT_MAX_HEALTH] > 0 ? victim->client->ps.stats[STAT_MAX_HEALTH] : victim->max_health;
-		if ( (victim->flags&FL_UNDYING) && maxHealth > 100 )
-		{//the undying cheat sets max health to 999, which made every cut read ten times too big
-			maxHealth = 100;
-		}
+		//(undying no longer raises max health to 999, so this is the real max)
+		const int maxHealth = victim->client->ps.stats[STAT_MAX_HEALTH] > 0 ? victim->client->ps.stats[STAT_MAX_HEALTH] : victim->max_health;
 		take = (int)ceil( maxHealth * frac * scale ) - s_dealt[v];
 	}
 	else if ( cut == CUT_KILL )
@@ -3589,6 +3585,12 @@ qboolean WP_SaberApplyDamage( gentity_t *ent, float baseDamage, int baseDFlags,
 						if ( victim->s.number == 0 && damage > 0
 							&& WP_BlockReleaseGraceParry( victim, ent, dmgSpot[i], saberNum, bladeNum ) )
 						{//JKEnhanced: let go of block to attack and got hit straight away: parried instead
+							continue;
+						}
+						if ( victim != ent && victim->client && ent->client && victim->s.number >= MAX_CLIENTS
+							&& victim->client->playerTeam != TEAM_FREE && victim->client->playerTeam == ent->client->playerTeam )
+						{//JKEnhanced: an ally's blade passing through. G_Damage refuses it anyway (same team), but the
+						 //cut still wounded, flinched or disarmed them - skip the hit entirely
 							continue;
 						}
 						//JKEnhanced saber rules: a real swing on a saber fighter is a cut - how much blade, and where
@@ -16868,6 +16870,8 @@ void WP_ForcePowerStart( gentity_t *self, forcePowers_t forcePower, int override
 	}
 }
 
+// set around a survival move (an NPC breaking a channel on itself): skips the guard reserve below
+qboolean g_forceIgnoreReserve = qfalse;
 qboolean WP_ForcePowerAvailable( gentity_t *self, forcePowers_t forcePower, int overrideAmt )
 {
 	if ( forcePower == FP_LEVITATION )
@@ -16893,6 +16897,7 @@ qboolean WP_ForcePowerAvailable( gentity_t *self, forcePowers_t forcePower, int 
 		&& self->client->ps.weapon == WP_SABER && self->client->ps.forcePowerMax > 0
 		&& forcePower != FP_SABER_DEFENSE && forcePower != FP_SABER_OFFENSE
 		&& self->enemy && self->enemy->client && self->enemy->client->ps.weapon == WP_SABER
+		&& !g_forceIgnoreReserve
 		&& self->client->ps.forcePower - drain < self->client->ps.forcePowerMax / 2 )
 	{//JKEnhanced saber rules: Force is a saber fighter's guard. Facing another saber they keep half of
 	 //it back for that: a power that would take them under half isn't started, and one that is

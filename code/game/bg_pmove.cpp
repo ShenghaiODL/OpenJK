@@ -3586,6 +3586,10 @@ static void PM_CrashLandDamage( int damage )
 		int dflags = DAMAGE_NO_ARMOR;
 		if ( pm->gent->NPC && (pm->gent->NPC->aiFlags&NPCAI_DIE_ON_IMPACT) )
 		{
+			if ( pm->ps->stats[STAT_HEALTH] <= 0 )
+			{//JKEnhanced: already dead - the body took 1000 again every time it settled
+				return;
+			}
 			damage = 1000;
 			dflags |= DAMAGE_DIE_ON_IMPACT;
 		}
@@ -4941,8 +4945,22 @@ static void PM_GroundTraceMissed( void ) {
 												{//didn't hit, we're probably going to die
 													if ( pm->ps->velocity[2] < 0 && pm->ps->origin[2] - point[2] > 256 )
 													{//going down, into a bottomless pit, apparently
-														PM_FallToDeath();
-														cliff_fall = qtrue;
+														//JKEnhanced: make sure it is one. The 400-unit look-ahead misses the floor on
+														//ordinary drops (Tavion leaping off a ledge on ffa3), and they died on landing.
+														trace_t	floorTrace;
+														vec3_t	floorPoint;
+														VectorCopy( point, floorPoint );
+														floorPoint[2] -= 2048;
+														pm->trace( &floorTrace, point, pm->mins, pm->maxs, floorPoint, pm->ps->clientNum, pm->tracemask, (EG2_Collision)0, 0 );
+														if ( floorTrace.fraction < 1.0f && !floorTrace.startsolid && !floorTrace.allsolid
+															&& !(floorTrace.contents&(CONTENTS_LAVA|CONTENTS_SLIME)) )
+														{//there's a floor under it: an ordinary fall (landing damage applies as usual)
+														}
+														else
+														{
+															PM_FallToDeath();
+															cliff_fall = qtrue;
+														}
 													}
 												}
 												else if ( trace.entityNum < ENTITYNUM_NONE

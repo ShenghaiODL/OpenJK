@@ -560,6 +560,22 @@ void Tavion_StartScepterSlam( void )
 	NPC->count = 0;
 }
 
+// JKEnhanced saber rules: the scepter beam and slam are attacking Force moves too, so they wait
+// for the Force beat like the rest (they used to fire on a 1-in-21 roll every think)
+static qboolean Jedi_ScepterReady( void )
+{
+	return (qboolean)( !AI_JediBrainForce( NPC ) || ( TIMER_Done( NPC, "jediForceBeat" ) && !AI_JediUnderChannel( NPC ) ) );
+}
+
+static void Jedi_ScepterUsed( const char *what )
+{
+	if ( AI_JediBrainForce( NPC ) )
+	{
+		AI_JediForceBeat( NPC );
+		AI_JediForceLog( NPC, "FORCE scepter %s", what );
+	}
+}
+
 void Tavion_SithSwordRecharge( void )
 {
 	if ( NPC->client->ps.torsoAnim != BOTH_TAVION_SWORDPOWER
@@ -1581,6 +1597,7 @@ static void Jedi_CombatDistance( int enemy_dist )
 		Jedi_Retreat();
 	}
 	else if ( enemy_dist <= 64
+		&& !AI_JediBrainForce( NPC )//JKEnhanced saber rules: duelists drain only through AI_JediForcePick
 		&& NPC->max_health - NPC->health > NPC->max_health*0.25f//lost over 1/4 of our health
 		&& NPC->client->ps.forcePowersKnown&(1<<FP_DRAIN) //know how to drain
 		&& WP_ForcePowerAvailable( NPC, FP_DRAIN, 20 )//have enough power
@@ -1601,8 +1618,10 @@ static void Jedi_CombatDistance( int enemy_dist )
 			return;
 		}
 		else if ( NPC->client->ps.weapons[WP_SCEPTER]
+			&& Jedi_ScepterReady()
 			&& !Q_irand( 0, 20 ) )
 		{
+			Jedi_ScepterUsed( "slam - you're too close" );
 			Tavion_StartScepterSlam();
 			return;
 		}
@@ -1629,8 +1648,10 @@ static void Jedi_CombatDistance( int enemy_dist )
 				return;
 			}
 			else if ( NPC->client->ps.weapons[WP_SCEPTER]
+				&& Jedi_ScepterReady()
 				&& !Q_irand( 0, 20 ) )
 			{
+				Jedi_ScepterUsed( "slam - in reach" );
 				Tavion_StartScepterSlam();
 				return;
 			}
@@ -1667,7 +1688,8 @@ static void Jedi_CombatDistance( int enemy_dist )
 				Tavion_SithSwordRecharge();
 				usedForce = qtrue;
 			}
-			else if ( (NPC->client->ps.forcePowersKnown&(1<<FP_HEAL)) != 0
+			else if ( !AI_JediBrainForce( NPC )//JKEnhanced saber rules: duelists heal only when backed off in recover (Jedi_TacticMove); no random Heal / Protect / Absorb
+				&& (NPC->client->ps.forcePowersKnown&(1<<FP_HEAL)) != 0
 				&& (NPC->client->ps.forcePowersActive&(1<<FP_HEAL)) == 0
 				&& Q_irand( 0, 1 ) )
 			{
@@ -1675,14 +1697,14 @@ static void Jedi_CombatDistance( int enemy_dist )
 				usedForce = qtrue;
 				//FIXME: check level of heal and know not to move or attack when healing
 			}
-			else if ( (NPC->client->ps.forcePowersKnown&(1<<FP_PROTECT)) != 0
+			else if ( !AI_JediBrainForce( NPC ) && (NPC->client->ps.forcePowersKnown&(1<<FP_PROTECT)) != 0
 				&& (NPC->client->ps.forcePowersActive&(1<<FP_PROTECT)) == 0
 				&& Q_irand( 0, 1 ) )
 			{
 				ForceProtect( NPC );
 				usedForce = qtrue;
 			}
-			else if ( (NPC->client->ps.forcePowersKnown&(1<<FP_ABSORB)) != 0
+			else if ( !AI_JediBrainForce( NPC ) && (NPC->client->ps.forcePowersKnown&(1<<FP_ABSORB)) != 0
 				&& (NPC->client->ps.forcePowersActive&(1<<FP_ABSORB)) == 0
 				&& Q_irand( 0, 1 ) )
 			{
@@ -1811,8 +1833,10 @@ static void Jedi_CombatDistance( int enemy_dist )
 				ForceThrow( NPC, qtrue );
 			}
 			else if ( NPC->client->ps.weapons[WP_SCEPTER]
+				&& Jedi_ScepterReady()
 				&& !Q_irand( 0, 20 ) )
 			{
+				Jedi_ScepterUsed( "beam - out of reach" );
 				Tavion_StartScepterBeam();
 				return;
 			}
@@ -1845,6 +1869,7 @@ static void Jedi_CombatDistance( int enemy_dist )
 					chanceScale = 5;
 				}
 				if ( chanceScale
+					&& !AI_JediBrainForce( NPC )//JKEnhanced saber rules: duelists pick Force by situation (AI_JediForcePick), not by this roll
 					&& ( !WP_SaberRules() || TIMER_Done( NPC, "jediRangedForce" ) )//JKEnhanced saber rules: one ranged Force attack, then a pause
 					&& (enemy_dist > Q_irand( 100, 200 ) || (NPCInfo->scriptFlags&SCF_DONT_FIRE) || (!Q_stricmp("Yoda",NPC->NPC_type)&&!Q_irand(0,3)) )
 					&& enemy_dist < 500
@@ -2025,6 +2050,40 @@ static void Jedi_CombatDistance( int enemy_dist )
 			Jedi_Rage();
 		}
 	}
+}
+
+//JKEnhanced: an ally (not the enemy) standing where this NPC's swing would go: within blade reach,
+//in front. Their blades passing through each other read as a brawl (and used to wound).
+static qboolean Jedi_AllyInSwingArc( void )
+{
+	const float	reach = NPC->client->ps.SaberLengthMax() + NPC->maxs[0] * 1.5f + 24.0f;
+	gentity_t	*list[64];
+	vec3_t		mins, maxs, angles;
+	for ( int k = 0; k < 3; k++ )
+	{
+		mins[k] = NPC->currentOrigin[k] - reach;
+		maxs[k] = NPC->currentOrigin[k] + reach;
+	}
+	VectorSet( angles, 0, NPC->client->ps.viewangles[YAW], 0 );
+	const int n = gi.EntitiesInBox( mins, maxs, list, 64 );
+	for ( int k = 0; k < n; k++ )
+	{
+		gentity_t *e = list[k];
+		if ( e == NPC || e == NPC->enemy || !e->client || e->health <= 0
+			|| e->client->playerTeam != NPC->client->playerTeam )
+		{
+			continue;
+		}
+		if ( DistanceSquared( e->currentOrigin, NPC->currentOrigin ) > reach * reach )
+		{
+			continue;
+		}
+		if ( InFront( e->currentOrigin, NPC->currentOrigin, angles, 0.0f ) )
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
 }
 
 static qboolean Jedi_Strafe( int strafeTimeMin, int strafeTimeMax, int nextStrafeTimeMin, int nextStrafeTimeMax, qboolean walking )
@@ -4646,9 +4705,15 @@ static void Jedi_EvasionSaber( vec3_t enemy_movedir, float enemy_dist, vec3_t en
 				{//kicked
 					TIMER_Set( NPC, "kickDebounce", Q_irand( 3000, 10000 ) );
 				}
-				else if ( (NPCInfo->rank == RANK_ENSIGN || NPCInfo->rank > RANK_LT_JG) && TIMER_Done( NPC, "parryTime" ) )
+				else if ( (NPCInfo->rank == RANK_ENSIGN || NPCInfo->rank > RANK_LT_JG) && TIMER_Done( NPC, "parryTime" )
+					&& ( !AI_JediBrainForce( NPC ) || TIMER_Done( NPC, "jediForceBeat" ) ) )//JKEnhanced: shares the Force beat
 				{//FIXME: check forcePushRadius[NPC->client->ps.forcePowerLevel[FP_PUSH]]
 					ForceThrow( NPC, qfalse );
+					if ( AI_JediBrainForce( NPC ) )
+					{
+						AI_JediForceBeat( NPC );
+						AI_JediForceLog( NPC, "FORCE push - evading your swing" );
+					}
 				}
 				break;
 			case 4:
@@ -4679,9 +4744,15 @@ static void Jedi_EvasionSaber( vec3_t enemy_movedir, float enemy_dist, vec3_t en
 						//FIXME: force-jump+forward - jump over the guy!
 						if ( shooting_lightning || (!Q_irand( 0, 5 ) && NPCInfo->stats.aggression < 4 && TIMER_Done( NPC, "parryTime" ) ) )
 						{
-							if ( (NPCInfo->rank == RANK_ENSIGN || NPCInfo->rank > RANK_LT_JG) && !shooting_lightning && Q_irand( 0, 2 ) )
+							if ( (NPCInfo->rank == RANK_ENSIGN || NPCInfo->rank > RANK_LT_JG) && !shooting_lightning && Q_irand( 0, 2 )
+								&& ( !AI_JediBrainForce( NPC ) || TIMER_Done( NPC, "jediForceBeat" ) ) )//JKEnhanced: shares the Force beat
 							{//FIXME: check forcePushRadius[NPC->client->ps.forcePowerLevel[FP_PUSH]]
 								ForceThrow( NPC, qfalse );
+								if ( AI_JediBrainForce( NPC ) )
+								{
+									AI_JediForceBeat( NPC );
+									AI_JediForceLog( NPC, "FORCE push - evading your swing" );
+								}
 							}
 							else if ( (NPCInfo->rank==RANK_CREWMAN||NPCInfo->rank>RANK_LT_JG)
 								&& !(NPCInfo->scriptFlags&SCF_NO_ACROBATICS)
@@ -5267,6 +5338,16 @@ static void Jedi_TimersApply( void )
 		ucmd.buttons |= BUTTON_FORCE_DRAIN;
 	}
 
+	if ( !TIMER_Done( NPC, "holdLightning" ) && TIMER_Done( NPC, "jediLightningGuard" )
+		&& AI_JediBrainForce( NPC ) && AI_JediEnemyGuarding( NPC ) )
+	{//JKEnhanced saber rules: lightning is for a guard that's down - they raised it, so stop and go in
+		TIMER_Set( NPC, "holdLightning", -level.time );
+		TIMER_Set( NPC, "attackDelay", 0 );
+		NPC->client->ps.weaponTime = 0;
+		WP_ForcePowerStop( NPC, FP_LIGHTNING );
+		AI_JediForcePress( NPC, 1500 );
+		AI_JediForceLog( NPC, "FORCE lightning stopped - you raised your guard" );
+	}
 	if ( !TIMER_Done( NPC, "holdLightning" ) )
 	{//hold down the lightning key
 		ucmd.buttons |= BUTTON_FORCE_LIGHTNING;
@@ -6266,7 +6347,7 @@ static void Jedi_TacticAggression( int tactic )
 	{
 	case JT_PRESS:			agg = 5;	break;
 	case JT_DEFEND:			agg = 3;	break;
-	case JT_FORCE_OPENER:	agg = 3;	break;
+	case JT_FORCE:			agg = 3;	break;
 	case JT_SABER_THROW:	agg = 2;	break;
 	case JT_TAUNT:			agg = 2;	break;
 	case JT_KEEP_DISTANCE:
@@ -6283,6 +6364,11 @@ static void Jedi_TacticAggression( int tactic )
 // movement and one-shot actions; runs after Jedi_CombatDistance so it can override the spacing
 static void Jedi_TacticMove( int tactic, float enemy_dist )
 {
+	if ( !TIMER_Done( NPC, "jediCounterBackOff" ) )
+	{//JKEnhanced: getting out of a Repulse being charged (AI_JediCounterForce)
+		Jedi_Retreat();
+		return;
+	}
 	switch ( tactic )
 	{
 	case JT_KEEP_DISTANCE:
@@ -6304,6 +6390,13 @@ static void Jedi_TacticMove( int tactic, float enemy_dist )
 		{
 			Jedi_Retreat();
 		}
+		else if ( AI_JediBrainForce( NPC ) && NPC->health < NPC->max_health * 0.6f && TIMER_Done( NPC, "jediHealDebounce" )
+			&& !(NPC->client->ps.forcePowersActive&(1<<FP_HEAL)) && WP_ForcePowerUsable( NPC, FP_HEAL, 0 ) )
+		{//JKEnhanced saber rules: backed off and hurt - the one time a duelist heals
+			TIMER_Set( NPC, "jediHealDebounce", Q_irand( 15000, 20000 ) );
+			ForceHeal( NPC );
+			AI_JediForceLog( NPC, "FORCE heal - backed off, hurt" );
+		}
 		break;
 	case JT_PRESS:
 		//close to striking range and stay there; when they're open (staggered, recovering), step
@@ -6313,18 +6406,84 @@ static void Jedi_TacticMove( int tactic, float enemy_dist )
 			Jedi_Advance();
 		}
 		break;
-	case JT_FORCE_OPENER:
-		if ( TIMER_Done( NPC, "jediOpenerDebounce" ) )
-		{//(the cooldown only starts if something actually fired - the moment can pass between scoring and here)
-			if ( AI_JediEnemyOpen( NPC ) && enemy_dist < 200 && WP_ForcePowerUsable( NPC, FP_PUSH, 0 ) )
-			{//shove them while they're staggered
-				TIMER_Set( NPC, "jediOpenerDebounce", Q_irand( 6000, 10000 ) );
+	case JT_FORCE:
+		{//picked again here: the moment can pass between scoring and now, and nothing fires then
+			const char		*why;
+			const int		pick = AI_JediForcePick( NPC, enemy_dist, &why );
+			const qboolean	rules = WP_SaberRules();
+			const int		skill = AI_JediBlockSkill( NPC );
+			const int		hold = 1000 + 250 * ( 5 - skill );//grip / drain: 1 s for masters, 2 s for grunts
+			int				press = 0;//then go in and cut, for this long
+			switch ( pick )
+			{
+			case JF_GRIP:
+				TIMER_Set( NPC, "gripping", hold );
+				TIMER_Set( NPC, "attackDelay", hold );
+				press = hold + 1500;
+				break;
+			case JF_PUSH_OPEN:
 				ForceThrow( NPC, qfalse );
-			}
-			else if ( enemy_dist > 160 && WP_ForcePowerUsable( NPC, FP_PULL, 0 ) )
-			{//drag them into reach
-				TIMER_Set( NPC, "jediOpenerDebounce", Q_irand( 6000, 10000 ) );
+				press = 1500;
+				break;
+			case JF_PUSH_GUN:
+				ForceThrow( NPC, qfalse );
+				press = 2000;
+				break;
+			case JF_DRAIN:
+				ForceDrain2( NPC );
+				NPC->client->ps.weaponTime = hold;
+				TIMER_Set( NPC, "draining", hold );
+				TIMER_Set( NPC, "attackDelay", hold );
+				break;
+			case JF_LIGHTNING:
+				ForceLightning( NPC );
+				if ( NPC->client->ps.forcePowerLevel[FP_LIGHTNING] > FORCE_LEVEL_1 )
+				{//a burst; it stops early if they raise their guard (Jedi_TimersApply)
+					NPC->client->ps.weaponTime = Q_irand( 800, 1500 );
+					TIMER_Set( NPC, "holdLightning", NPC->client->ps.weaponTime );
+				}
+				TIMER_Set( NPC, "attackDelay", NPC->client->ps.weaponTime );
+				press = NPC->client->ps.weaponTime + 1500;
+				break;
+			case JF_PULL:
 				ForceThrow( NPC, qtrue );
+				press = 1500;//swing as they arrive
+				break;
+			case JF_PUSH_TURTLE:
+				ForceThrow( NPC, qfalse );//resisted pushes still wear the guard down
+				press = 1200;
+				break;
+			case JF_PULL_OFFLINE:
+				ForceThrow( NPC, qtrue );
+				TIMER_Set( NPC, "attackDelay", 0 );//cut as they're yanked in
+				press = 1200;
+				break;
+			case JF_LIGHTNING_GUARD:
+				ForceLightning( NPC );
+				NPC->client->ps.weaponTime = Q_irand( 1000, 1500 );
+				TIMER_Set( NPC, "holdLightning", NPC->client->ps.weaponTime );
+				TIMER_Set( NPC, "jediLightningGuard", NPC->client->ps.weaponTime );//meant for the guard: don't stop on it
+				TIMER_Set( NPC, "attackDelay", NPC->client->ps.weaponTime );
+				press = NPC->client->ps.weaponTime + 1500;
+				break;
+			default:
+				break;
+			}
+			if ( pick != JF_NONE )
+			{
+				if ( rules )
+				{
+					AI_JediForceBeat( NPC );
+					AI_JediForceLog( NPC, "FORCE %s - %s%s", AI_JediForceName( pick ), why, press ? ", then press" : "" );
+					if ( press )
+					{
+						AI_JediForcePress( NPC, press );
+					}
+				}
+				else
+				{//saber rules off: the old opener's cooldown
+					TIMER_Set( NPC, "jediOpenerDebounce", Q_irand( 6000, 10000 ) );
+				}
 			}
 		}
 		AI_JediTacticDone( NPC );
@@ -6335,6 +6494,11 @@ static void Jedi_TacticMove( int tactic, float enemy_dist )
 		{
 			ucmd.buttons |= BUTTON_SABERTHROW;
 			TIMER_Set( NPC, "saberThrowDebounce", Q_irand( 8000, 14000 ) );//JKEnhanced: was 6-10 s
+			if ( AI_JediBrainForce( NPC ) )
+			{//JKEnhanced: shares the Force beat
+				AI_JediForceBeat( NPC );
+				AI_JediForceLog( NPC, "FORCE saber throw - you're standing off" );
+			}
 		}
 		AI_JediTacticDone( NPC );
 		break;
@@ -6388,7 +6552,7 @@ static void Jedi_DuelBand( int tactic, float enemy_dist )
 	{
 		return;
 	}
-	if ( tactic == JT_KEEP_DISTANCE || tactic == JT_RECOVER )
+	if ( tactic == JT_KEEP_DISTANCE || tactic == JT_RECOVER || !TIMER_Done( NPC, "jediCounterBackOff" ) )
 	{
 		return;
 	}
@@ -6438,7 +6602,8 @@ static void Jedi_Combat( void )
 	//See where enemy will be 300 ms from now
 	Jedi_SetEnemyInfo( enemy_dest, enemy_dir, &enemy_dist, enemy_movedir, &enemy_movespeed, 300 );
 
-	//What are we trying to do in this fight? (AI_JediBrain.cpp)
+	//Answer their Force use first (by skill), then: what are we trying to do in this fight? (AI_JediBrain.cpp)
+	AI_JediCounterForce( NPC, enemy_dist );
 	const int jediTactic = AI_JediTactic( NPC, enemy_dist );
 	Jedi_TacticAggression( jediTactic );
 
@@ -6749,7 +6914,12 @@ void NPC_Jedi_Pain( gentity_t *self, gentity_t *inflictor, gentity_t *other, con
 			|| mod == MOD_FORCE_LIGHTNING
 			|| mod == MOD_FORCE_DRAIN )
 		{//see if we should turn on absorb
-			if ( (self->client->ps.forcePowersKnown&(1<<FP_ABSORB)) != 0
+			if ( AI_JediBrainForce( self ) )
+			{//JKEnhanced saber rules: the counter check answers by skill (also run from here, in case a
+			 //gripped NPC doesn't get its combat think)
+				AI_JediCounterForce( self, 0 );
+			}
+			else if ( (self->client->ps.forcePowersKnown&(1<<FP_ABSORB)) != 0
 				&& (self->client->ps.forcePowersActive&(1<<FP_ABSORB)) == 0 )
 			{//know absorb and not already using it
 				if ( other->s.number >= MAX_CLIENTS //enemy is an NPC
@@ -7697,6 +7867,19 @@ static void Jedi_Attack( void )
 		if ( PM_SaberInBrokenParry( NPC->client->ps.saberMove ) || NPC->client->ps.saberBlocked == BLOCKED_PARRY_BROKEN )
 		{//just make sure they don't pull their saber to them if they're being blocked
 			ucmd.buttons &= ~BUTTON_ATTACK;
+		}
+		if ( (ucmd.buttons&BUTTON_ATTACK) && NPC->s.weapon == WP_SABER && Jedi_AllyInSwingArc() )
+		{//JKEnhanced: an ally is where this swing would go - hold it and step aside
+			ucmd.buttons &= ~BUTTON_ATTACK;
+			if ( TIMER_Done( NPC, "strafeLeft" ) && TIMER_Done( NPC, "strafeRight" ) )
+			{
+				Jedi_Strafe( 400, 800, 400, 800, qtrue );
+			}
+			if ( TIMER_Done( NPC, "jediAllyArcLog" ) )
+			{
+				TIMER_Set( NPC, "jediAllyArcLog", 2000 );
+				AI_JediForceLog( NPC, "holds a swing - an ally is in the way" );
+			}
 		}
 	}
 

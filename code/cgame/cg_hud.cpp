@@ -491,6 +491,11 @@ static void Hud_SegsFor( hudSegs_t *sg, int perPill, float maxValue, float refil
 	{//the part that refills by itself: one long pill
 		at = sg->edge[++sg->count] = refill;
 	}
+	if ( ( 1.0f - at ) / sg->unit > HUD_MAX_SEGS )
+	{//too many pills (a huge max, e.g. from a script): one plain bar instead of a row off the screen
+		sg->count = 0;
+		return;
+	}
 	while ( at < 0.999f && sg->count < HUD_MAX_SEGS )
 	{
 		at = sg->edge[++sg->count] = Q_min( 1.0f, at + sg->unit );

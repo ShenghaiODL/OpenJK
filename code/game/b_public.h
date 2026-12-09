@@ -160,6 +160,7 @@ public:
 	int		weaponSkill;		// 1-5 from the .npc "weaponSkill" key; 0 = not set, use g_npcWeaponSkill
 	int		nerve;				// 0-100 from the .npc "nerve" key; 0 = not set, use the rank default
 	int		blockSkill;			// 1-5 from the .npc "blockSkill" key (saber users); 0 = not set, use the rank default
+	int		forceUse;			// 1-5 from the .npc "forceUse" key (saber users): 1 = blade first, 5 = Force first; 0 = not set, class default
 
 
 	void sg_export(
@@ -186,6 +187,7 @@ public:
 		saved_game.write<int32_t>(weaponSkill);
 		saved_game.write<int32_t>(nerve);
 		saved_game.write<int32_t>(blockSkill);
+		saved_game.write<int32_t>(forceUse);
 	}
 
 	void sg_import(
@@ -212,6 +214,7 @@ public:
 		saved_game.read<int32_t>(weaponSkill);
 		saved_game.read<int32_t>(nerve);
 		saved_game.read<int32_t>(blockSkill);
+		saved_game.read<int32_t>(forceUse);
 	}
 }; // gNPCstats_t
 

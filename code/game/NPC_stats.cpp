@@ -2020,6 +2020,7 @@ qboolean NPC_ParseParms( const char *NPCName, gentity_t *NPC )
 		stats->weaponSkill	= 0;//not set: use g_npcWeaponSkill
 	stats->nerve		= 0;//not set: rank default (AI_NerveInit)
 	stats->blockSkill	= 0;//not set: rank default
+	stats->forceUse		= 0;//not set: class default (AI_JediForceUse)
 		stats->earshot		= 1024;
 		stats->evasion		= 3;
 		stats->hfov			= 90;
@@ -2955,6 +2956,24 @@ qboolean NPC_ParseParms( const char *NPCName, gentity_t *NPC )
 					if ( NPC->NPC )
 					{
 						stats->blockSkill = n;
+					}
+					continue;
+				}
+
+				// forceUse: 1-5 how much a saber user fights with the Force (1 = blade first, 5 = Force
+				// first); class default if missing
+				if ( !Q_stricmp( token, "forceUse" ) ) {
+					if ( COM_ParseInt( &p, &n ) ) {
+						SkipRestOfLine( &p );
+						continue;
+					}
+					if ( n < 1 || n > 5 ) {
+						gi.Printf( "bad %s in NPC '%s'\n", token, NPCName );
+						continue;
+					}
+					if ( NPC->NPC )
+					{
+						stats->forceUse = n;
 					}
 					continue;
 				}
