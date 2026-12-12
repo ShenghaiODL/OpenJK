@@ -8,6 +8,7 @@ Jedi tactical layer. See AI_JediBrain.h.
 #include "anims.h"
 #include "wp_saber.h"
 #include "AI_JediBrain.h"
+#include "AI_Engage.h"
 #include "g_force.h"
 #include "g_difficulty.h"
 
@@ -19,6 +20,10 @@ extern qboolean	PM_SaberInBrokenParry( int move );
 extern qboolean	PM_SaberInSpecialAttack( int anim );
 extern qboolean	PM_InKnockDown( playerState_t *ps );
 extern qboolean	Jedi_CultistDestroyer( gentity_t *self );
+extern qboolean	G_CanKickEntity( gentity_t *self, gentity_t *target );
+extern qboolean	Kyle_CanDoGrab( void );
+extern int		Jedi_PhraseState( const gentity_t *npc );
+extern const char *Jedi_PhraseWhy( const gentity_t *npc );
 extern cvar_t	*d_aiLog;
 
 static const char *tacticNames[JT_NUM] =
@@ -37,6 +42,14 @@ static const int tacticHoldMs[JT_NUM] = { 0, 2500, 1500, 1500, 2500, 400, 400, 1
 // who has the lead on each enemy: one saber fighter presses at a time, the rest circle
 static int s_pressLead[MAX_GENTITIES];
 static int s_pressLeadTime[MAX_GENTITIES];
+// when each enemy may next be gripped, by anyone (not saved). A grip can't be guarded, so it's rare
+static int s_gripRest[MAX_GENTITIES];
+#define GRIP_REST_MS	20000
+static qboolean GripRested( const gentity_t *target )
+{
+	const int rest = s_gripRest[target->s.number] - level.time;
+	return (qboolean)( rest <= 0 || rest > GRIP_REST_MS );//(over the rest: left from before a load)
+}
 
 int AI_JediBlockSkill( const gentity_t *npc )
 {
@@ -162,8 +175,10 @@ float AI_JediBrain_HeavyAttackScore( gentity_t *npc )
 	{//backing away from us
 		s += 0.1f;
 	}
-	if ( !open && eps->weapon == WP_SABER && eps->saberBlockingTime > level.time )
+	if ( !open && eps->weapon == WP_SABER && eps->saberBlockingTime > level.time
+		&& ( !WP_SaberRules() || skill >= 3 ) )
 	{//standing ready with block up: a heavy into that is asking to be perfect-parried
+	 //(saber rules: skill 1-2 don't see it, and swing heavies into a ready guard)
 		s -= 0.35f;
 	}
 	if ( WP_SaberRules() ? ForceFrac( npc ) < 0.3f//saber rules: Force is the guard
@@ -171,7 +186,10 @@ float AI_JediBrain_HeavyAttackScore( gentity_t *npc )
 	{
 		s -= 0.2f;
 	}
-	s += Q_flrand( -0.25f, 0.25f ) * ( 5 - skill ) / 4.0f;
+	if ( !WP_SaberRules() )
+	{//(saber rules: no noise; skill shows in the guard check above)
+		s += Q_flrand( -0.25f, 0.25f ) * ( 5 - skill ) / 4.0f;
+	}
 	return s;
 }
 
@@ -211,11 +229,58 @@ static qboolean LeadIsFree( const gentity_t *npc )
 		return qtrue;
 	}
 	const gentity_t *l = &g_entities[lead];
-	if ( !l->inuse || !l->NPC || l->health <= 0 || l->enemy != npc->enemy || l->NPC->duelRole != JT_PRESS )
-	{
+	if ( !l->inuse || !l->NPC || l->health <= 0 || l->enemy != npc->enemy
+		|| ( l->NPC->duelRole != JT_PRESS && !( WP_SaberRules() && l->NPC->duelRole == JT_FORCE ) ) )
+	{//(saber rules: a Force move or kick by the lead doesn't give the lead away)
 		return qtrue;
 	}
 	return qfalse;
+}
+
+// the second seat on each enemy (AI_Engage): with the lead, the only two who may attack
+static int s_second[MAX_GENTITIES];
+static int s_secondTime[MAX_GENTITIES];
+static qboolean s_noSeat[MAX_GENTITIES];	//both seats are taken: this NPC may not start a phrase
+
+static gentity_t *SecondHolder( const gentity_t *target )
+{
+	const int e = target->s.number;
+	if ( s_second[e] <= 0 || level.time - s_secondTime[e] > 500 || level.time < s_secondTime[e] )
+	{
+		return NULL;
+	}
+	gentity_t *h = &g_entities[s_second[e]];
+	if ( !h->inuse || !h->NPC || h->health <= 0 || h->enemy != target )
+	{
+		return NULL;
+	}
+	return h;
+}
+
+qboolean AI_JediNoSeat( const gentity_t *npc )
+{
+	return s_noSeat[npc->s.number];
+}
+
+gentity_t *AI_JediPressLead( const gentity_t *target )
+{//the saber fighter with the lead on target (NULL = none)
+	if ( !target )
+	{
+		return NULL;
+	}
+	const int e = target->s.number;
+	const int lead = s_pressLead[e];
+	if ( lead <= 0 || level.time - s_pressLeadTime[e] > 1500 || level.time < s_pressLeadTime[e] )
+	{
+		return NULL;
+	}
+	gentity_t *l = &g_entities[lead];
+	if ( !l->inuse || !l->NPC || l->health <= 0 || l->enemy != target
+		|| ( l->NPC->duelRole != JT_PRESS && l->NPC->duelRole != JT_FORCE ) )
+	{
+		return NULL;
+	}
+	return l;
 }
 
 static qboolean Usable( const gentity_t *npc, int power )
@@ -246,10 +311,11 @@ extern qboolean	InFront( vec3_t spot, vec3_t from, vec3_t fromAngles, float thre
 
 static const char *forcePickNames[JF_NUM] =
 {
-	"none", "grip", "push", "drain", "push", "lightning", "push into guard", "pull off-line", "lightning into guard", "pull"
+	"none", "grip", "push", "drain", "push", "lightning", "push into guard", "pull off-line", "lightning into guard", "pull",
+	"kick through guard", "grab", "scepter slam", "scepter beam"
 };
-// openings beat range powers, which beat sustain
-static const float forcePickScore[JF_NUM] = { 0, 0.9f, 0.8f, 0.75f, 0.7f, 0.65f, 0.7f, 0.6f, 0.55f, 0.6f };
+// openings beat range powers, which beat sustain (only the old scorer, saber rules off, reads this)
+static const float forcePickScore[JF_NUM] = { 0, 0.9f, 0.8f, 0.75f, 0.7f, 0.65f, 0.7f, 0.6f, 0.55f, 0.6f, 0.7f, 0.7f, 0.7f, 0.6f };
 // the Force beat by forceUse 1-5: blade-first fighters wait longer between Force moves
 static const float forceUseBeatScale[6] = { 1.0f, 2.0f, 1.4f, 1.0f, 0.75f, 0.55f };
 
@@ -278,6 +344,34 @@ int AI_JediForceUse( const gentity_t *npc )
 	}
 }
 
+int AI_JediPatience( const gentity_t *npc )
+{
+	if ( !npc || !npc->NPC || !npc->client )
+	{
+		return 3;
+	}
+	if ( npc->NPC->stats.patience >= 1 && npc->NPC->stats.patience <= 5 )
+	{
+		return npc->NPC->stats.patience;
+	}
+	switch ( npc->client->NPC_class )
+	{
+	case CLASS_TAVION:
+	case CLASS_DESANN:			return 1;//attacks first
+	case CLASS_ALORA:			return 2;
+	case CLASS_SHADOWTROOPER:	return 3;
+	case CLASS_LUKE:			return 4;
+	case CLASS_KYLE:			return 5;//waits for you to commit
+	default:					return 3;//Reborn
+	}
+}
+
+int AI_JediPatienceMs( const gentity_t *npc )
+{
+	static const int ms[5] = { 400, 900, 1500, 2200, 3000 };
+	return ms[AI_JediPatience( npc ) - 1];
+}
+
 // how long the enemy has held their guard up (one entry per enemy; kept by AI_JediCounterForce,
 // which runs every think). Not saved: after a load it just starts again.
 static int s_guardSince[MAX_GENTITIES];
@@ -300,6 +394,21 @@ void AI_JediForceLog( const gentity_t *npc, const char *fmt, ... )
 	Q_vsnprintf( text, sizeof( text ), fmt, ap );
 	va_end( ap );
 	gi.Printf( "JEDI %s (%d): %s\n", npc->NPC_type, npc->s.number, text );
+}
+
+// the last answer to a held guard, per NPC (not saved)
+static int s_lastBreaker[MAX_GENTITIES];
+void AI_JediNotePick( const gentity_t *npc, int pick )
+{
+	if ( pick == JF_KICK || pick == JF_PUSH_TURTLE || pick == JF_PULL_OFFLINE || pick == JF_LIGHTNING_GUARD )
+	{
+		s_lastBreaker[npc->s.number] = pick;
+	}
+}
+
+void AI_JediGripCast( const gentity_t *target )
+{
+	s_gripRest[target->s.number] = level.time + GRIP_REST_MS;
 }
 
 void AI_JediForceBeat( gentity_t *npc )
@@ -390,11 +499,13 @@ int AI_JediForcePick( gentity_t *npc, float enemyDist, const char **reason )
 	VectorCopy( npc->client->ps.viewangles, eyeAngles );
 	const qboolean	facing = InFront( enemy->currentOrigin, npc->currentOrigin, eyeAngles, 0.5f );
 
-	// GRIP: they're open and in range - hold them, then cut
-	if ( exposed && enemyDist < 250 && facing && npc->client->ps.forcePowerLevel[FP_GRIP] >= FORCE_LEVEL_2
+	// GRIP: they're open and in range - hold them, then cut. Not a saber fighter too low on Force to
+	// push free, and one grip per 20 s on the same target
+	if ( open && ( enemyGun || enemyForce >= 0.25f ) && GripRested( enemy )
+		&& enemyDist < 250 && facing && npc->client->ps.forcePowerLevel[FP_GRIP] >= FORCE_LEVEL_2
 		&& CanUse( npc, FP_GRIP ) && !(eps->eFlags&EF_FORCE_GRIPPED) )
 	{
-		*reason = open ? "enemy open" : "enemy out of Force";
+		*reason = "enemy open";
 		return JF_GRIP;
 	}
 	// PUSH: they're open just out of blade reach - knock them down, then cut
@@ -427,16 +538,46 @@ int AI_JediForcePick( gentity_t *npc, float enemyDist, const char **reason )
 	const qboolean	guarding = AI_JediEnemyGuarding( npc );
 	const int		guardSince = s_guardSince[enemy->s.number];
 	const int		guardHeld = ( guarding && guardSince ) ? level.time - guardSince : 0;
+	// guard-breakers that aren't Force, on the same beat: a guard held a while (2.2 s for a grunt,
+	// 1 s for a master) gets kicked through, grabbed or slammed
+	const qboolean	longGuard = (qboolean)( guarding && guardHeld >= 2500 - 300 * skill );
+	const qboolean	scepter = (qboolean)( npc->client->ps.weapons[WP_SCEPTER] && !AI_JediUnderChannel( npc )
+		&& TIMER_Done( npc, "jediScepter" ) );//(its own cooldown as well as the beat)
+	const qboolean	kickOk = (qboolean)( longGuard && skill >= 2 && facing && TIMER_Done( npc, "kickDebounce" )
+		&& !(npc->client->ps.saber[0].saberFlags&SFL_NO_KICKS)
+		&& !( npc->client->ps.dualSabers && (npc->client->ps.saber[1].saberFlags&SFL_NO_KICKS) )
+		&& G_CanKickEntity( npc, enemy ) );
+	//(not for a plain bounced swing: that is "open" after nearly every stopped swing, and she slammed every 4-5 s)
+	const qboolean	downOrDry = (qboolean)( PM_InKnockDown( eps ) || ( !enemyGun && enemyForce < 0.1f ) );
+	if ( scepter && enemyDist < 16 && facing && ( downOrDry || longGuard ) )
+	{
+		*reason = downOrDry ? "enemy down or out of Force, in reach" : "enemy turtling";
+		return JF_SLAM;
+	}
+	if ( longGuard && npc == NPC && Kyle_CanDoGrab() )
+	{
+		*reason = "enemy turtling";
+		return JF_GRAB;
+	}
+	//never the same answer to a guard twice in a row while there's another: kicks used to crowd out the rest
+	const int		lastBreaker = s_lastBreaker[npc->s.number];
+	const qboolean	pushOk = (qboolean)( forceUse >= 3 && longGuard && enemyDist < 48 && facing && CanUse( npc, FP_PUSH ) );
+	if ( kickOk && forceUse <= 3 && !( lastBreaker == JF_KICK && pushOk ) )
+	{//blade-first fighters kick before they push
+		*reason = "enemy turtling";
+		return JF_KICK;
+	}
 	if ( forceUse >= 3 && guarding )
 	{
 		// PUSH into a guard held a while: it costs them guard and shoves them out of line
-		if ( enemyDist < 48 && facing && guardHeld >= 2500 - 300 * skill && CanUse( npc, FP_PUSH ) )
+		if ( pushOk && !( lastBreaker == JF_PUSH_TURTLE && kickOk ) )
 		{
 			*reason = "enemy turtling";
 			return JF_PUSH_TURTLE;
 		}
 		// PULL at the edge of reach: yank them off-line, into a swing
-		if ( skill >= 4 && enemyDist > -10 && enemyDist < 60 && LeadIsFree( npc ) && CanUse( npc, FP_PULL ) )
+		if ( skill >= 4 && enemyDist > -10 && enemyDist < 60 && LeadIsFree( npc ) && TIMER_Done( npc, "jediPullOffline" )
+			&& CanUse( npc, FP_PULL ) )
 		{
 			*reason = "enemy guarding at the edge of reach";
 			return JF_PULL_OFFLINE;
@@ -448,6 +589,17 @@ int AI_JediForcePick( gentity_t *npc, float enemyDist, const char **reason )
 			*reason = "burning the enemy's guard";
 			return JF_LIGHTNING_GUARD;
 		}
+	}
+	if ( kickOk )
+	{
+		*reason = "enemy turtling";
+		return JF_KICK;
+	}
+	// BEAM: the scepter, out of reach
+	if ( scepter && enemyDist > 120 && enemyDist < 600 && facing && !swing )
+	{
+		*reason = "out of reach";
+		return JF_BEAM;
 	}
 	// PULL: they're out of reach and we want to press, or they're backing off to recover
 	if ( enemyDist > 120 && enemyDist < 400 && !swing && CanUse( npc, FP_PULL ) )
@@ -471,20 +623,10 @@ int AI_JediForcePick( gentity_t *npc, float enemyDist, const char **reason )
 	return JF_NONE;
 }
 
-int AI_JediTactic( gentity_t *npc, float enemyDist )
+// the old scored tactics: only with the saber rules off (g_saberRules 0, the fallback)
+static int AI_JediTacticScored( gentity_t *npc, float enemyDist )
 {
-	if ( !npc || !npc->NPC || !npc->client || !npc->enemy || !npc->enemy->client )
-	{
-		return JT_NONE;
-	}
 	gNPC_t *ni = npc->NPC;
-	if ( npc->client->ps.weapon != WP_SABER || Jedi_CultistDestroyer( npc )
-		|| npc->client->NPC_class == CLASS_BOBAFETT || npc->client->NPC_class == CLASS_ROCKETTROOPER )
-	{
-		ni->duelRole = JT_NONE;
-		return JT_NONE;
-	}
-
 	const int cur = ni->duelRole;
 	if ( cur == JT_PRESS )
 	{//keep the lead fresh while pressing
@@ -551,8 +693,9 @@ int AI_JediTactic( gentity_t *npc, float enemyDist )
 	else if ( enemySaber )
 	{
 		s[JT_DEFEND] = 0.35f + ( enemySwing ? 0.3f : 0.0f ) + ( myForce < 0.5f ? 0.15f : 0.0f ) + 0.04f * skill;
-		if ( level.time - s_lastEnemySwing[npc->s.number] > 3000 )
-		{//they're not biting: stop waiting
+		if ( level.time - s_lastEnemySwing[npc->s.number] > 1000 + 300 * skill )
+		{//they're not biting: stop waiting (1.3 s for a grunt, 2.5 s for a master; it was 3 s for
+		 //everyone, and with the rescore and hold a Reborn stood 4-7 s before its first swing)
 			s[JT_DEFEND] *= 0.4f;
 		}
 	}
@@ -561,11 +704,20 @@ int AI_JediTactic( gentity_t *npc, float enemyDist )
 		s[JT_DEFEND] = 0.1f;
 	}
 	// KEEP_DISTANCE: someone else has them, or we're losing our nerve
-	s[JT_KEEP_DISTANCE] = 0.15f + ( !leadFree || engaged >= 2 ? 0.6f : 0.0f ) + ( tier >= NT_BREAKING ? 0.35f : 0.0f );
+	//(only for one of those reasons: its old 0.15 base won on the dice alone, alone and steady)
+	s[JT_KEEP_DISTANCE] = ( !leadFree || engaged >= 2 ? 0.75f : 0.0f ) + ( tier >= NT_BREAKING ? 0.5f : 0.0f );
 	// RECOVER: out of Force or guard
 	//(saber rules: Force is the guard. Once backing off they stay off until there is enough for a few
 	//stops - going in and out around the line every second or two read as dithering)
-	if ( WP_SaberRules() ? ( myForce < 0.25f || ( cur == JT_RECOVER && myForce < 0.5f ) )
+	//(recovering is capped at 3 s once there is a little back: a Reborn stood still 6 s at range
+	//while his small pool refilled, and it read as the AI doing nothing)
+	static int s_recoverStart[MAX_GENTITIES];
+	if ( cur != JT_RECOVER || level.time < s_recoverStart[npc->s.number] )
+	{
+		s_recoverStart[npc->s.number] = level.time;
+	}
+	const qboolean recoverLong = (qboolean)( level.time - s_recoverStart[npc->s.number] > 3000 && myForce >= 0.3f );
+	if ( WP_SaberRules() ? ( myForce < 0.25f || ( cur == JT_RECOVER && myForce < 0.5f && !recoverLong ) )
 		: ( myForce < 0.25f || guard < 0.3f ) )
 	{
 		s[JT_RECOVER] = WP_SaberRules() ? 1.2f//(beats everything, so being swung at does not pull them back into DEFEND half-recovered)
@@ -630,8 +782,10 @@ int AI_JediTactic( gentity_t *npc, float enemyDist )
 		TIMER_Set( npc, "jediTacticHold", tacticHoldMs[best] );
 		if ( d_aiLog && d_aiLog->integer && ( d_aiLog->integer < 0 || d_aiLog->integer == npc->s.number ) )
 		{
-			gi.Printf( "JEDI %s (%d): %s -> %s | F %.2f G %.2f eF %.2f open %d swing %d lead %d eng %d\n", npc->NPC_type, npc->s.number,
-				AI_JediTacticName( cur ), AI_JediTacticName( best ), myForce, guard, enemyForce, enemyOpen, enemySwing, leadFree, engaged );
+			gi.Printf( "[%d] JEDI %s (%d): %s -> %s | F %.2f G %.2f eF %.2f open %d swing %d lead %d eng %d | dist %.0f nerve %d | press %.2f defend %.2f keep %.2f recover %.2f force %.2f\n",
+				level.time, npc->NPC_type, npc->s.number,
+				AI_JediTacticName( cur ), AI_JediTacticName( best ), myForce, guard, enemyForce, enemyOpen, enemySwing, leadFree, engaged,
+				enemyDist, tier, s[JT_PRESS], s[JT_DEFEND], s[JT_KEEP_DISTANCE], s[JT_RECOVER], s[JT_FORCE] );
 		}
 	}
 	ni->duelRole = best;
@@ -641,6 +795,322 @@ int AI_JediTactic( gentity_t *npc, float enemyDist )
 		s_pressLeadTime[npc->enemy->s.number] = level.time;
 	}
 	return best;
+}
+
+/*
+-------------------------
+Initiative (JKEnhanced saber rules)
+
+Checked every think: who has the attack. The NPC makes one choice from that situation's menu, and
+d_aiLog prints every change with its reason.
+- Neutral, out of reach: a Force move or the scepter beam, a saber throw at someone standing off,
+  a taunt, or walk in.
+- Neutral, in reach: a guard-breaker against a held guard, or wait for them to commit (patience),
+  then start a phrase.
+- Mine (a phrase under way, the enemy Open, a Force move set up a cut): attack.
+- Theirs (the enemy is swinging in reach): guard. Answers and counters run on their own.
+- Spent (Force under 25%): break off and recover.
+The result is stored as a JT_* role, so everything that reads duelRole works as before.
+-------------------------
+*/
+enum { SIT_NONE, SIT_FAR, SIT_NEAR, SIT_MINE, SIT_THEIRS, SIT_SPENT };
+static const char *sitNames[] = { "-", "NEUTRAL (out of reach)", "NEUTRAL (in reach)", "MINE", "THEIRS", "SPENT" };
+static int s_sit[MAX_GENTITIES];
+static int s_sitSince[MAX_GENTITIES];
+static int s_lastMine[MAX_GENTITIES];		//last time this NPC had the attack
+static int s_recoverStart[MAX_GENTITIES];
+static int s_secondUntil[MAX_GENTITIES];	//cutting in as the second blade until then
+
+static qboolean TacticLogOn( const gentity_t *npc )
+{
+	return (qboolean)( d_aiLog && d_aiLog->integer && ( d_aiLog->integer < 0 || d_aiLog->integer == npc->s.number ) );
+}
+
+int AI_JediTactic( gentity_t *npc, float enemyDist )
+{
+	if ( !npc || !npc->NPC || !npc->client || !npc->enemy || !npc->enemy->client )
+	{
+		return JT_NONE;
+	}
+	gNPC_t *ni = npc->NPC;
+	if ( npc->client->ps.weapon != WP_SABER || Jedi_CultistDestroyer( npc )
+		|| npc->client->NPC_class == CLASS_BOBAFETT || npc->client->NPC_class == CLASS_ROCKETTROOPER )
+	{
+		ni->duelRole = JT_NONE;
+		return JT_NONE;
+	}
+	if ( !WP_SaberRules() )
+	{
+		return AI_JediTacticScored( npc, enemyDist );
+	}
+
+	const int	n = npc->s.number;
+	const int	cur = ni->duelRole;
+	gentity_t	*enemy = npc->enemy;
+	if ( cur == JT_PRESS && LeadIsFree( npc ) )
+	{//keep the lead fresh while pressing (not as the second blade)
+		s_pressLead[enemy->s.number] = n;
+		s_pressLeadTime[enemy->s.number] = level.time;
+	}
+	if ( cur == JT_RECOVER && !TIMER_Done( npc, "jediTactic" ) )
+	{//held in recover (a boss stage just cleared, g_combat.cpp)
+		return cur;
+	}
+	if ( s_sitSince[n] > level.time )
+	{//(a load)
+		s_sit[n] = SIT_NONE;
+		s_sitSince[n] = s_lastMine[n] = s_recoverStart[n] = 0;
+	}
+
+	playerState_t	*eps = &enemy->client->ps;
+	const qboolean	enemySaber	= (qboolean)( eps->weapon == WP_SABER && eps->SaberActive() && !eps->saberInFlight );
+	const qboolean	enemyOpen	= (qboolean)( WP_SaberOpenTime( enemy ) > 0 || AI_JediEnemyOpen( npc ) );
+	const qboolean	enemySwing	= (qboolean)( WP_SaberSwingRunTime( enemy ) >= 0 );
+	const float		myForce		= ForceFrac( npc );
+	const float		myHealth	= npc->max_health > 0 ? (float)npc->health / npc->max_health : 1.0f;
+	const int		tier		= AI_NerveTier( npc );
+	const int		skill		= AI_JediBlockSkill( npc );
+	const int		phrase		= Jedi_PhraseState( npc );
+	const qboolean	channel		= AI_JediUnderChannel( npc );
+	const int		prev		= s_sit[n];
+	//in reach, with some give so it doesn't flicker at the edge
+	const qboolean	inReach		= (qboolean)( enemyDist <= ( prev == SIT_FAR || prev == SIT_NONE ? 32.0f : 64.0f ) );
+
+	// spent: out of Force. Once backing off they stay off until there is enough for a few stops,
+	// but no more than 3 s once there is a little back. Not while being lightninged (closing in is the
+	// answer to that), and a phrase under way is finished first.
+	if ( cur != JT_RECOVER || level.time < s_recoverStart[n] )
+	{
+		s_recoverStart[n] = level.time;
+	}
+	const qboolean recoverLong = (qboolean)( level.time - s_recoverStart[n] > 3000 && myForce >= 0.3f );
+	const qboolean spent = (qboolean)( !channel && ( myForce < 0.25f || ( cur == JT_RECOVER && myForce < 0.5f && !recoverLong ) ) );
+
+	// the situation, and what caused it
+	int			sit;
+	const char	*cause;
+	if ( phrase == 2 )
+	{
+		sit = SIT_MINE;
+		cause = Jedi_PhraseWhy( npc );
+	}
+	else if ( spent )
+	{
+		sit = SIT_SPENT;
+		cause = va( "Force %d%%", (int)( myForce * 100 ) );
+	}
+	else if ( enemyOpen && inReach )
+	{
+		sit = SIT_MINE;
+		cause = "you are Open";
+	}
+	else if ( !TIMER_Done( npc, "jediForcePress" ) )
+	{
+		sit = SIT_MINE;
+		cause = "a Force move set up a cut";
+	}
+	else if ( enemySwing && enemySaber && enemyDist <= 64.0f )
+	{
+		sit = SIT_THEIRS;
+		cause = "you are swinging";
+	}
+	else if ( inReach )
+	{
+		sit = SIT_NEAR;
+		cause = phrase == 1 ? "my phrase ended" : ( prev == SIT_THEIRS ? "your swings ended" : ( prev == SIT_MINE ? "my attack ended" : "in reach" ) );
+	}
+	else
+	{
+		sit = SIT_FAR;
+		cause = va( "out of reach (%.0f)", enemyDist );
+	}
+	if ( sit != prev )
+	{
+		s_sitSince[n] = level.time;
+	}
+	if ( sit == SIT_MINE )
+	{
+		s_lastMine[n] = level.time;
+	}
+	const int	inSit = level.time - s_sitSince[n];
+
+	// the menu
+	const qboolean	leadFree = LeadIsFree( npc );
+	// a second blade (AI_Engage): cuts in beside the lead when it has flanked you, you're open, you
+	// attacked it, or (grunts) you're busy with the lead. One seat per enemy, kept until its phrase is
+	// done so it doesn't yo-yo.
+	const int		en = enemy->s.number;
+	gentity_t		*holder = SecondHolder( enemy );
+	qboolean		second = qfalse;
+	const char		*secondWhy = "";
+	if ( leadFree || sit == SIT_SPENT )
+	{//no need of the seat (or too tired to use it)
+		if ( s_second[en] == n )
+		{
+			s_second[en] = 0;
+		}
+		s_secondUntil[n] = 0;
+	}
+	else if ( !holder || holder == npc
+		|| ( WP_SaberStopsTaken( npc ) > 0 && Jedi_PhraseState( holder ) != 2 ) )//(the one you attack may take it over)
+	{
+		if ( phrase == 2 || ( holder == npc && s_secondUntil[n] > level.time && s_secondUntil[n] - level.time < 5000 ) )
+		{
+			second = qtrue;
+			secondWhy = "still cutting in";
+		}
+		else if ( tier < NT_BREAKING && AI_EngageSecondMay( npc, &g_entities[s_pressLead[en]], &secondWhy ) )
+		{
+			second = qtrue;
+			s_secondUntil[n] = level.time + 2500;
+		}
+		if ( second )
+		{
+			s_second[en] = n;
+			s_secondTime[en] = level.time;
+			if ( phrase == 2 && s_secondUntil[n] < level.time + 1000 )
+			{
+				s_secondUntil[n] = level.time + 1000;
+			}
+		}
+		else if ( holder == npc )
+		{
+			s_second[en] = 0;
+		}
+	}
+	const qboolean	noSeat = (qboolean)( !leadFree && !second );
+	s_noSeat[n] = noSeat;
+	const qboolean	waitTurn = (qboolean)( noSeat || tier >= NT_BREAKING );
+	const char		*fwhy = "";
+	int				role = JT_PRESS;
+	const char		*choice = NULL;
+	switch ( sit )
+	{
+	case SIT_SPENT:
+		role = JT_RECOVER;
+		break;
+	case SIT_MINE:
+		role = JT_PRESS;
+		if ( phrase != 2 )
+		{//(not in the middle of a phrase)
+			const int pick = AI_JediForcePick( npc, enemyDist, &fwhy );
+			if ( pick != JF_NONE )
+			{
+				role = JT_FORCE;
+				choice = va( "%s - %s", AI_JediForceName( pick ), fwhy );
+			}
+			else if ( noSeat )
+			{//you're open, but two are on you already
+				role = JT_KEEP_DISTANCE;
+				choice = "someone else has the lead";
+			}
+		}
+		break;
+	case SIT_THEIRS:
+		role = JT_DEFEND;
+		break;
+	case SIT_NEAR:
+		{
+			const int pick = AI_JediForcePick( npc, enemyDist, &fwhy );
+			const int patience = AI_JediPatienceMs( npc );
+			if ( pick != JF_NONE )
+			{
+				role = JT_FORCE;
+				choice = va( "%s - %s", AI_JediForceName( pick ), fwhy );
+			}
+			else if ( waitTurn )
+			{
+				role = JT_KEEP_DISTANCE;
+				choice = tier >= NT_BREAKING ? "losing nerve" : "someone else has the lead";
+			}
+			else if ( second )
+			{//the second blade goes when its reason is there, not on patience
+				role = JT_PRESS;
+				choice = va( "second blade - %s", secondWhy );
+			}
+			else if ( !enemySaber || level.time - s_lastMine[n] < 3000 )
+			{//no blade to wait for, or it was just my attack: the beat between phrases decides
+				role = JT_PRESS;
+			}
+			else if ( inSit < patience )
+			{
+				role = JT_DEFEND;
+				choice = va( "waits for you to commit (patience %d, %d ms)", AI_JediPatience( npc ), patience );
+			}
+			else
+			{
+				role = JT_PRESS;
+				choice = va( "done waiting (%d ms)", inSit );
+			}
+		}
+		break;
+	case SIT_FAR:
+	default:
+		{
+			const int pick = AI_JediForcePick( npc, enemyDist, &fwhy );
+			vec3_t toMe;
+			VectorSubtract( npc->currentOrigin, enemy->currentOrigin, toMe );
+			VectorNormalize( toMe );
+			const qboolean coming = (qboolean)( DotProduct( eps->velocity, toMe ) > 50.0f );
+			if ( pick != JF_NONE )
+			{
+				role = JT_FORCE;
+				choice = va( "%s - %s", AI_JediForceName( pick ), fwhy );
+			}
+			else if ( !coming && inSit > 1500 && TIMER_Done( npc, "saberThrowDebounce" ) && CanUse( npc, FP_SABERTHROW )
+				&& myForce > 0.3f && TIMER_Done( npc, "jediForceBeat" ) && !channel
+				&& enemyDist > 200 && enemyDist < 500 && !npc->client->ps.saberInFlight )
+			{
+				role = JT_SABER_THROW;
+				choice = "you're standing off";
+			}
+			else if ( !coming && inSit > 2000 && TIMER_Done( npc, "jediTauntDebounce" ) && enemyDist > 250
+				&& tier == NT_STEADY && myHealth > 0.5f )
+			{
+				role = JT_TAUNT;
+				choice = "you're standing off";
+			}
+			else if ( waitTurn )
+			{
+				role = JT_KEEP_DISTANCE;
+				choice = tier >= NT_BREAKING ? "losing nerve" : "someone else has the lead";
+			}
+			else
+			{
+				role = JT_PRESS;//walks in
+				if ( second )
+				{
+					choice = va( "second blade - %s", secondWhy );
+				}
+			}
+		}
+		break;
+	}
+
+	if ( TacticLogOn( npc ) && ( sit != prev || role != cur ) )
+	{
+		if ( sit != prev )
+		{
+			gi.Printf( "[%d] JEDI %s (%d): %s -> %s (%s) | %s%s%s | F %.2f eF %.2f dist %.0f\n",
+				level.time, npc->NPC_type, n, sitNames[prev], sitNames[sit], cause,
+				AI_JediTacticName( role ), choice ? ": " : "", choice ? choice : "",
+				myForce, ForceFrac( enemy ), enemyDist );
+		}
+		else
+		{
+			gi.Printf( "[%d] JEDI %s (%d): %s: %s -> %s%s%s\n",
+				level.time, npc->NPC_type, n, sitNames[sit], AI_JediTacticName( cur ), AI_JediTacticName( role ),
+				choice ? ": " : "", choice ? choice : "" );
+		}
+	}
+	s_sit[n] = sit;
+	ni->duelRole = role;
+	if ( role == JT_PRESS && leadFree )
+	{
+		s_pressLead[enemy->s.number] = n;
+		s_pressLeadTime[enemy->s.number] = level.time;
+	}
+	return role;
 }
 
 void AI_JediTacticDone( gentity_t *npc )
@@ -667,8 +1137,8 @@ extern void ForceStasis( gentity_t *self );
 extern void WP_ForcePowerStop( gentity_t *self, forcePowers_t forcePower );
 extern qboolean g_forceIgnoreReserve;
 
-enum { CK_NONE, CK_CHANNEL, CK_REPULSE, CK_HEAL };
-static const char *counterNames[] = { "", "grip / lightning / drain", "Repulse charge", "heal" };
+enum { CK_NONE, CK_CHANNEL, CK_REPULSE, CK_HEAL, CK_THROWN };
+static const char *counterNames[] = { "", "grip / lightning / drain", "Repulse charge", "heal", "thrown saber" };
 static int s_counterSeen[MAX_GENTITIES];
 static int s_counterKind[MAX_GENTITIES];
 static int s_counterAt[MAX_GENTITIES];
@@ -718,6 +1188,11 @@ void AI_JediCounterForce( gentity_t *npc, float enemyDist )
 	{
 		now |= 1<<CK_HEAL;
 	}
+	if ( eps->saberInFlight && eps->saber[0].Active() && rawDist < 600
+		&& InFOV( enemy->currentOrigin, npc->currentOrigin, npc->client->ps.viewangles, 20, 30 ) )
+	{//their saber is out of their hand: grip them while they can't guard (was a random roll in Jedi_CombatDistance)
+		now |= 1<<CK_THROWN;
+	}
 	int started = now & ~s_counterSeen[n];
 	if ( (now&(1<<CK_CHANNEL)) && TIMER_Done( npc, "jediCounter" ) )
 	{//still held on him after the last answer: answer again (one answer let a long lightning run for 10 s)
@@ -735,7 +1210,8 @@ void AI_JediCounterForce( gentity_t *npc, float enemyDist )
 	const int delay = 600 - ( skill - 1 ) * 112;
 	if ( started && s_counterKind[n] == CK_NONE && TIMER_Done( npc, "jediCounter" ) )
 	{
-		const int kind = ( started&(1<<CK_REPULSE) ) ? CK_REPULSE : ( ( started&(1<<CK_CHANNEL) ) ? CK_CHANNEL : CK_HEAL );
+		const int kind = ( started&(1<<CK_REPULSE) ) ? CK_REPULSE : ( ( started&(1<<CK_CHANNEL) ) ? CK_CHANNEL
+			: ( ( started&(1<<CK_HEAL) ) ? CK_HEAL : CK_THROWN ) );
 		float chance = skill / 5.0f;
 		if ( (npc->NPC->aiFlags&NPCAI_BOSS_CHARACTER) )
 		{
@@ -832,6 +1308,18 @@ void AI_JediCounterForce( gentity_t *npc, float enemyDist )
 			ucmd.buttons |= BUTTON_SABERTHROW;
 			TIMER_Set( npc, "saberThrowDebounce", Q_irand( 8000, 14000 ) );
 			AI_JediForceLog( npc, "COUNTER saber throw vs your heal" );
+		}
+		break;
+	case CK_THROWN:
+		if ( npc == NPC && GripRested( npc->enemy )//(ucmd is the thinking NPC's: not from the pain call)
+			&& npc->client->ps.forcePowerLevel[FP_GRIP] >= FORCE_LEVEL_1 && CanUse( npc, FP_GRIP ) && !npc->client->ps.weaponTime )
+		{//pressed now; the "gripping" timer makes Jedi_TimersApply hold it
+			const int hold = 1000 + 250 * ( 5 - skill );
+			AI_JediGripCast( npc->enemy );
+			ucmd.buttons |= BUTTON_FORCEGRIP;
+			TIMER_Set( npc, "gripping", hold );
+			TIMER_Set( npc, "attackDelay", hold );
+			AI_JediForceLog( npc, "COUNTER grip vs your thrown saber (skill %d, %d ms)", skill, delay );
 		}
 		break;
 	default:

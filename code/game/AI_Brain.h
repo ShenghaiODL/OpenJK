@@ -70,6 +70,14 @@ void				AI_Brain_Think( gentity_t *npc, qboolean enemyLOS, qboolean enemyCS, qbo
 void				AI_Brain_Interrupt( gentity_t *npc );
 // drop the current action (enemy lost, behaviour change)
 void				AI_Brain_Reset( gentity_t *npc );
+// turn and run from someone in reach (a retreat, entered now). qfalse: nowhere to go
+qboolean			AI_Brain_BreakContact( gentity_t *npc, qboolean enemyLOS, qboolean enemyCS, float enemyDistSq, qboolean anyWay );
+// the retreat's spot can't be reached: swap it for the longest clear run. Once per retreat
+qboolean			AI_Brain_RetreatReroute( gentity_t *npc );
+// a retreat reached its spot: remembered so they hold there and don't retreat again at once
+void				AI_Brain_RetreatArrived( gentity_t *npc );
+qboolean			AI_Brain_RetreatedLately( const gentity_t *npc, int ms );
+qboolean			AI_Brain_IsExplosive( int weapon );
 const aiProfile_t	*AI_Brain_ProfileFor( gentity_t *npc );
 const char			*AI_Brain_ActionName( int action );
 const aiDebug_t		*AI_Brain_GetDebug( int entNum );

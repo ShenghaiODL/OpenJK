@@ -52,6 +52,22 @@ static const aiActionDef_t actionDefs[AA_NUM] =
 };
 
 static aiDebug_t s_aiDebug[MAX_GENTITIES];
+static int		s_retreatDone[MAX_GENTITIES];	//when they last finished a retreat (not saved)
+static int		s_rerouted[MAX_GENTITIES];		//aiActionStart of the retreat that already swapped its spot (not saved)
+#define RETREAT_MIN_RUN		96.0f	//a spot nearer than this isn't a retreat
+#define RETREAT_HOLD_MS		8000	//after a retreat: hold or fight from there this long
+#define FLEE_AGAIN_MS		5000	//after a flee: make a stand this long before fleeing again
+
+qboolean AI_Brain_RetreatedLately( const gentity_t *npc, int ms )
+{
+	const int done = s_retreatDone[npc->s.number];
+	return (qboolean)( done && level.time >= done && level.time - done < ms );
+}
+
+void AI_Brain_RetreatArrived( gentity_t *npc )
+{
+	s_retreatDone[npc->s.number] = level.time;
+}
 
 // everything a score function may look at; rebuilt on each rescore
 typedef struct aiContext_s
@@ -136,7 +152,7 @@ void AI_Brain_Reset( gentity_t *npc )
 Context
 -------------------------
 */
-static qboolean Brain_IsExplosive( int weapon )
+qboolean AI_Brain_IsExplosive( int weapon )
 {
 	switch ( weapon )
 	{
@@ -191,7 +207,7 @@ static void Brain_BuildContext( aiContext_t *ctx, const aiProfile_t *prof, qbool
 							&& NPC->client->ps.weapons[WP_THERMAL]
 							&& NPC->client->ps.ammo[weaponData[WP_THERMAL].ammoIndex] > 0
 							&& TIMER_Done( NPC, "thermalCooldown" ) );
-	ctx->explosiveWeapon= Brain_IsExplosive( NPC->client->ps.weapon );
+	ctx->explosiveWeapon= AI_Brain_IsExplosive( NPC->client->ps.weapon );
 	ctx->meleeWeapon	= ST_IsMeleeWeapon( NPC->client->ps.weapon );
 	ctx->canFlee		= (qboolean)( !( NPCInfo->scriptFlags & SCF_DONT_FLEE ) && TIMER_Done( NPC, "flee" ) );
 
@@ -414,6 +430,10 @@ static float Score_Retreat( const aiContext_t *ctx )
 	{//just found nowhere to go: don't search again every rescore
 		return 0;
 	}
+	if ( ctx->enemyDist > 200.0f && ( ctx->inCover || AI_Brain_RetreatedLately( NPC, RETREAT_HOLD_MS ) ) )
+	{//already where a retreat would take us: hold or fight from here unless they close in
+		return 0;
+	}
 	if ( ctx->nerveTier >= NT_BREAKING )
 	{
 		return 0.8f + ( ctx->nerveTier == NT_BROKEN ? 0.15f : 0.0f );
@@ -499,6 +519,7 @@ Executors
 */
 static qboolean Brain_GoToCombatPoint( const aiContext_t *ctx, int cpFlags, float avoidDist )
 {
+	const qboolean retreat = (qboolean)!!( cpFlags & CP_RETREAT );//(the retry search may drop the flag)
 	vec3_t	searchFrom;
 	VectorCopy( NPC->currentOrigin, searchFrom );
 	if ( ctx->hasLeader && ctx->leaderDist > ctx->leash * 0.5f )
@@ -510,15 +531,27 @@ static qboolean Brain_GoToCombatPoint( const aiContext_t *ctx, int cpFlags, floa
 	{
 		return qfalse;
 	}
+	if ( retreat && ( Distance( level.combatPoints[cp].origin, NPC->currentOrigin ) < RETREAT_MIN_RUN
+		|| ( NPC->enemy && Distance( level.combatPoints[cp].origin, NPC->enemy->currentOrigin ) < 160.0f ) ) )
+	{//we're as good as there already, or it's right next to them
+		return qfalse;
+	}
 	NPC_SetCombatPoint( cp );
 	NPC_SetMoveGoal( NPC, level.combatPoints[cp].origin, 8, qtrue, cp );
 	TIMER_Set( NPC, "roamTime", Q3_INFINITE );
 	NPCInfo->aiFlags &= ~NPCAI_STOP_AT_LOS;
-	if ( !( cpFlags & CP_FLANK ) && !( ( cpFlags & CP_COVER ) && ( cpFlags & CP_CLEAR ) ) && !Q_irand( 0, 3 ) )
+	if ( !retreat && !( cpFlags & CP_FLANK ) && !( ( cpFlags & CP_COVER ) && ( cpFlags & CP_CLEAR ) ) && !Q_irand( 0, 3 ) )
 	{
 		NPCInfo->aiFlags |= NPCAI_STOP_AT_LOS;
 	}
 	return qtrue;
+}
+
+// far enough from here to be a retreat, and not beside the enemy
+static qboolean Brain_RetreatSpotOk( const vec3_t pos )
+{
+	return (qboolean)( Distance( pos, NPC->currentOrigin ) >= RETREAT_MIN_RUN
+		&& ( !NPC->enemy || Distance( pos, NPC->enemy->currentOrigin ) >= 160.0f ) );
 }
 
 static qboolean Brain_Enter( int action, const aiContext_t *ctx )
@@ -667,7 +700,8 @@ static qboolean Brain_Enter( int action, const aiContext_t *ctx )
 		if ( !Brain_GoToCombatPoint( ctx, CP_COVER|CP_AVOID|CP_SAFE|CP_RETREAT|CP_AVOID_ENEMY|CP_HAS_ROUTE, 200.0f ) )
 		{
 			vec3_t pos;
-			if ( ST_FindGeoCover( pos ) || ( NPC->enemy && NPC_FindFleeSpot( NPC->enemy->currentOrigin, pos ) ) )
+			if ( ( ST_FindGeoCover( pos ) && Brain_RetreatSpotOk( pos ) )
+				|| ( NPC->enemy && NPC_FindFleeSpot( NPC->enemy->currentOrigin, pos ) && Brain_RetreatSpotOk( pos ) ) )
 			{
 				NPC_SetMoveGoal( NPC, pos, 16, qtrue, -1, NULL );
 			}
@@ -679,6 +713,10 @@ static qboolean Brain_Enter( int action, const aiContext_t *ctx )
 			}
 		}
 		AI_GroupUpdateSquadstates( group, NPC, SQUAD_RETREAT );
+		//the last goal's "can I walk straight there" answer isn't this one's: it stopped runs at once
+		TIMER_Set( NPC, "SafeToGoToCHECK", -1 );
+		TIMER_Set( NPC, "SafeToGoToDURATION", -1 );
+		TIMER_Set( NPC, "cornered", -1 );
 		TIMER_Set( NPC, "duck", -1 );
 		ST_SayCover();
 		return qtrue;
@@ -689,7 +727,7 @@ static qboolean Brain_Enter( int action, const aiContext_t *ctx )
 			return qfalse;
 		}
 		if ( !NPC_StartFlee( NPC->enemy, NPC->enemy->currentOrigin, AEL_DANGER_GREAT, 4000, 8000 ) )
-		{//(script forbids it, or a flee script took over): don't try again every rescore
+		{//(script forbids it, a flee script took over, or nowhere to run): don't try again every rescore
 			TIMER_Set( NPC, "fleeFail", 3000 );
 			return qfalse;
 		}
@@ -808,6 +846,10 @@ static void Brain_Update( int action )
 		else if ( level.time - NPCInfo->aiActionStart > 1000 && level.time - NPC->lastMoveTime > 800 )
 		{//been trying to go somewhere and haven't actually moved: wedged against something
 			TIMER_Set( NPC, "relocateFail", 2000 );
+			if ( action == AA_RETREAT )
+			{//(that way's shut: don't pick it again straight away)
+				TIMER_Set( NPC, "retreatFail", 3000 );
+			}
 			NPC_FreeCombatPoint( NPCInfo->combatPoint, qfalse );
 			NPCInfo->goalEntity = NULL;
 			Brain_Finish();
@@ -816,6 +858,7 @@ static void Brain_Update( int action )
 	case AA_FLEE:
 		if ( TIMER_Done( NPC, "flee" ) )
 		{
+			TIMER_Set( NPC, "fleeFail", FLEE_AGAIN_MS );//ran, now make a stand: not another flee at once
 			Brain_Finish();
 		}
 		break;
@@ -948,4 +991,130 @@ void AI_Brain_Think( gentity_t *npc, qboolean enemyLOS, qboolean enemyCS, qboole
 	dbg->action = NPCInfo->aiAction;
 	dbg->holdUntil = NPCInfo->aiActionHoldUntil;
 	Brain_Update( NPCInfo->aiAction );
+}
+
+/*
+-------------------------
+AI_Brain_BreakContact
+
+Someone with a lit saber is in reach: run to a spot that's really somewhere else. qfalse: nowhere to go.
+anyWay (they've just been knocked back): past them is fine too, and a search that failed a moment ago is
+tried again.
+-------------------------
+*/
+// the longest clear run in any direction that doesn't pass through the enemy
+static qboolean Brain_FindBreakSpot( vec3_t outPos )
+{
+	float	bestScore = 0.0f;
+	for ( int d = 0; d < 8; d++ )
+	{
+		vec3_t	angles = { 0, d * 45.0f, 0 };
+		vec3_t	dir, end, toEnemy;
+		trace_t	tr;
+		AngleVectors( angles, dir, NULL, NULL );
+		VectorSubtract( NPC->enemy->currentOrigin, NPC->currentOrigin, toEnemy );
+		toEnemy[2] = 0;
+		const float	along = DotProduct( toEnemy, dir );
+		if ( along > 0.0f )
+		{//how near the run would pass them
+			vec3_t	side;
+			VectorMA( toEnemy, -along, dir, side );
+			if ( VectorLength( side ) < 56.0f )
+			{
+				continue;
+			}
+		}
+		VectorMA( NPC->currentOrigin, 384.0f, dir, end );
+		gi.trace( &tr, NPC->currentOrigin, NPC->mins, NPC->maxs, end, NPC->s.number, NPC->clipmask, (EG2_Collision)0, 0 );
+		const float	run = tr.fraction * 384.0f - 16.0f;
+		if ( tr.startsolid || run < RETREAT_MIN_RUN )
+		{
+			continue;
+		}
+		VectorMA( NPC->currentOrigin, run, dir, end );
+		if ( !Brain_RetreatSpotOk( end ) || !NPC_GroundAlongPath( NPC, NPC->currentOrigin, end ) )
+		{
+			continue;
+		}
+		const float	score = Distance( end, NPC->enemy->currentOrigin );
+		if ( score > bestScore )
+		{
+			bestScore = score;
+			VectorCopy( end, outPos );
+		}
+	}
+	return (qboolean)( bestScore > 0.0f );
+}
+
+static void Brain_RunTo( vec3_t pos )
+{
+	NPC_FreeCombatPoint( NPCInfo->combatPoint, qfalse );
+	NPC_SetMoveGoal( NPC, pos, 16, qtrue, -1, NULL );
+	AI_GroupUpdateSquadstates( NPCInfo->group, NPC, SQUAD_RETREAT );
+	TIMER_Set( NPC, "duck", -1 );
+	TIMER_Set( NPC, "SafeToGoToCHECK", -1 );
+	//(the way there has just been traced: time for the whole run, it used to lapse at 2 s and end it halfway)
+	TIMER_Set( NPC, "SafeToGoToDURATION", 4000 );
+}
+
+qboolean AI_Brain_RetreatReroute( gentity_t *npc )
+{
+	if ( !npc || npc != NPC || !NPCInfo || !NPC->enemy || NPCInfo->aiAction != AA_RETREAT
+		|| s_rerouted[NPC->s.number] == NPCInfo->aiActionStart )
+	{
+		return qfalse;
+	}
+	s_rerouted[NPC->s.number] = NPCInfo->aiActionStart;
+	vec3_t	pos;
+	const qboolean found = Brain_FindBreakSpot( pos );
+	if ( d_aiLog && ( d_aiLog->integer < 0 || d_aiLog->integer == NPC->s.number ) )
+	{
+		gi.Printf( "[%d] BRAIN %s (%d): no way to the retreat spot - %s\n", level.time, NPC->NPC_type, NPC->s.number,
+			found ? "runs the clearest way" : "nowhere clear either, stands" );
+	}
+	if ( found )
+	{
+		Brain_RunTo( pos );
+	}
+	return found;
+}
+
+qboolean AI_Brain_BreakContact( gentity_t *npc, qboolean enemyLOS, qboolean enemyCS, float enemyDistSq, qboolean anyWay )
+{
+	if ( !npc || npc != NPC || !NPCInfo || !NPC->enemy || ( NPCInfo->scriptFlags & SCF_DONT_FLEE ) )
+	{
+		return qfalse;
+	}
+	const int	cur = NPCInfo->aiAction;
+	aiContext_t	ctx;
+	float		scores[AA_NUM] = { 0 };
+	Brain_BuildContext( &ctx, AI_Brain_ProfileFor( NPC ), enemyLOS, enemyCS, qtrue, qfalse, enemyDistSq );
+	qboolean	going = qfalse;
+	if ( anyWay || TIMER_Done( NPC, "retreatFail" ) )
+	{
+		going = Brain_Enter( AA_RETREAT, &ctx );
+	}
+	if ( !going && anyWay )
+	{
+		vec3_t pos;
+		if ( Brain_FindBreakSpot( pos ) )
+		{
+			Brain_RunTo( pos );
+			going = qtrue;
+		}
+	}
+	if ( !going )
+	{
+		return qfalse;
+	}
+	if ( cur != AA_NONE && cur != AA_RETREAT )
+	{
+		Brain_Exit( cur );
+	}
+	Brain_Log( NPC, scores, cur, AA_RETREAT );
+	NPCInfo->aiAction = AA_RETREAT;
+	NPCInfo->aiActionStart = level.time;
+	NPCInfo->aiActionHoldUntil = level.time + actionDefs[AA_RETREAT].minHoldMs;
+	NPC->lastMoveTime = level.time;
+	return qtrue;
 }

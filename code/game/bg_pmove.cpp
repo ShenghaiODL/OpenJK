@@ -10006,36 +10006,55 @@ void PM_SetSaberMove(saberMoveName_t newMove)
 	}
 	if (anim!=-1)
 	{
+		const qboolean windup = (qboolean)( WP_SaberRules() && newMove >= LS_S_TL2BR && newMove <= LS_S_T2B );
+		const qboolean heavyWindup = (qboolean)( windup && pm->ps->heavyAttackPhase == 1
+			&& newMove == LS_S_TL2BR + ( pm->ps->heavyAttackMove - LS_A_TL2BR ) );
 		{//JKEnhanced saber rules: a transition between two swings that runs long (the behind-the-back
-		 //spins are 650-700 ms with the blade nowhere useful) is played faster, to fit g_saberTransitionCap
+		 //spins are 650-700 ms with the blade nowhere useful) is played faster, to fit g_saberTransitionCap.
+		 //A long wind-up (Strong: up to 860 ms) the same, to fit g_saberWindupCap
 			extern cvar_t	*g_saberTransitionCap;
+			extern cvar_t	*g_saberWindupCap;
 			extern float	pm_saberAnimBoost;
 			extern int		PM_AnimLength( int index, animNumber_t anim );
-			if ( WP_SaberRules() && g_saberTransitionCap->integer > 0 && PM_SaberInTransition( newMove )
-				&& pm->gent && pm->gent->client )
+			extern qboolean ValidAnimFileIndex( int index );
+			const qboolean transition = (qboolean)( WP_SaberRules() && PM_SaberInTransition( newMove ) );
+			const int capMs = transition ? g_saberTransitionCap->integer
+				: ( ( windup && !heavyWindup ) ? g_saberWindupCap->integer : 0 );
+			if ( capMs > 0 && pm->gent && pm->gent->client )
 			{
 				const int len = PM_AnimLength( pm->gent->client->clientInfo.animFileIndex, (animNumber_t)anim );
-				if ( len > g_saberTransitionCap->integer * 11 / 10 )//(not for a few ms over)
+				if ( len > capMs * 11 / 10 )//(not for a few ms over)
 				{
-					pm_saberAnimBoost = (float)len / (float)g_saberTransitionCap->integer;
+					pm_saberAnimBoost = (float)len / (float)capMs;
 					extern cvar_t *g_debugBlock;
 					if ( g_debugBlock && g_debugBlock->integer && pm->ps->clientNum == 0 )
 					{
-						Com_Printf( "SPIN %s (%s): %d ms played in %d\n", saberMoveData[newMove].name, animTable[anim].name, len, g_saberTransitionCap->integer );
+						Com_Printf( "%s %s (%s): %d ms played in %d\n", transition ? "SPIN" : "WINDUP",
+							saberMoveData[newMove].name, animTable[anim].name, len, capMs );
 					}
+				}
+			}
+			if ( windup && !heavyWindup && pm_saberAnimBoost == 1.0f && pm->gent && pm->gent->client
+				&& ValidAnimFileIndex( pm->gent->client->clientInfo.animFileIndex ) )
+			{//a short one (Tavion: 30-100 ms) plays slower to fill the minimum, so the swing is always moving.
+			 //Played at full speed and then held, every opening strike looked like it had a delay in it
+				const animation_t &wa = level.knownAnimFileSets[pm->gent->client->clientInfo.animFileIndex].animations[anim];
+				const int playMs = ( wa.numFrames - 1 ) * abs( wa.frameLerp );
+				const int fillMs = WP_SaberWindup( pm->ps->saberAnimLevel );
+				if ( playMs > 0 && playMs < fillMs )
+				{
+					pm_saberAnimBoost = (float)playMs / (float)fillMs;
 				}
 			}
 			PM_SetAnim( pm, parts, anim, setflags, saberMoveData[newMove].blendTime );
 			pm_saberAnimBoost = 1.0f;
 		}
-		if ( WP_SaberRules() && newMove >= LS_S_TL2BR && newMove <= LS_S_T2B && pm->ps->torsoAnim == anim )
-		{//JKEnhanced saber rules: a wind-up lasts long enough for a guard to answer it. A stock wind-up
-		 //that's shorter is held at full draw for the rest (the anim stops on its last frame); a
-		 //telegraphed heavy attack holds longest.
+		if ( windup && pm->ps->torsoAnim == anim )
+		{//JKEnhanced saber rules: a wind-up lasts long enough for a guard to answer it (a short one is
+		 //slowed to fit, above). A telegraphed heavy attack is held at full draw (the anim stops on its
+		 //last frame) and lasts longest.
 			extern cvar_t *g_saberHeavyWindup;
-			const qboolean heavy = (qboolean)( pm->ps->heavyAttackPhase == 1
-				&& newMove == LS_S_TL2BR + ( pm->ps->heavyAttackMove - LS_A_TL2BR ) );
-			const int minMs = heavy ? g_saberHeavyWindup->integer : WP_SaberStyleSheet( pm->ps->saberAnimLevel )->windup;
+			const int minMs = heavyWindup ? g_saberHeavyWindup->integer : WP_SaberWindup( pm->ps->saberAnimLevel );
 			if ( pm->ps->torsoAnimTimer < minMs )
 			{
 				if ( parts == SETANIM_BOTH && pm->ps->legsAnimTimer == pm->ps->torsoAnimTimer )
@@ -15507,6 +15526,13 @@ void PM_AdjustAttackStates( pmove_t *pm )
 		 //time while starting an attack is parried instead (WP_BlockReleaseGraceParry, wp_saber.cpp)
 			extern cvar_t *g_blockReleaseGrace;
 			pm->ps->saberBlockingTime = pm->cmd.serverTime + Q_max( 100, g_blockReleaseGrace->integer );
+		}
+		if ( WP_SaberRules() && pm->ps->clientNum == 0 && !pm->ps->saberInFlight
+			&& ( pm->ps->torsoAnim == BOTH_PAIN2 || pm->ps->torsoAnim == BOTH_PAIN3 ) && pm->ps->torsoAnimTimer > 0
+			&& !PM_InKnockDown( pm->ps ) )
+		{//JKEnhanced: out of a flinch into guard (the first moment of a big hit still can't, PlayerPain)
+			pm->ps->torsoAnimTimer = 0;
+			pm->ps->weaponTime = 0;
 		}
 		{//JKEnhanced: block always answers. Pressing/holding block drops the player's own swing - wind-up,
 		 //strike, bounce, transition, return - straight into guard, so a held block never "does nothing".

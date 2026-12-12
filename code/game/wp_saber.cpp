@@ -122,6 +122,8 @@ extern qboolean PM_InOnGroundAnim ( playerState_t *ps );
 extern qboolean PM_KnockDownAnim( int anim );
 extern qboolean PM_SaberInKata( saberMoveName_t saberMove );
 extern qboolean PM_StabDownAnim( int anim );
+extern qboolean PM_InGetUp( playerState_t *ps );
+extern qboolean PM_InKnockDownOnGround( playerState_t *ps );
 extern int PM_PowerLevelForSaberAnim( playerState_t *ps, int saberNum = 0 );
 extern void PM_VelocityForSaberMove( playerState_t *ps, vec3_t throwDir );
 extern qboolean PM_VelocityForBlockedMove( playerState_t *ps, vec3_t throwDir );
@@ -1902,6 +1904,20 @@ const saberStyleSheet_t *WP_SaberStyleSheet( int saberAnimLevel )
 	return s_styleSheetLoaded ? &s_styleSheet[saberAnimLevel] : &s_defaultStyleSheet[saberAnimLevel];
 }
 
+//ms an ordinary wind-up lasts at least in this style: its sheet's "windup", kept between
+//g_saberWindupMin and g_saberWindupCap so no style opens much faster than the rest
+int WP_SaberWindup( int saberAnimLevel )
+{
+	extern cvar_t *g_saberWindupMin;
+	extern cvar_t *g_saberWindupCap;
+	int ms = WP_SaberStyleSheet( saberAnimLevel )->windup;
+	if ( g_saberWindupCap->integer > 0 )
+	{
+		ms = Q_min( ms, g_saberWindupCap->integer );
+	}
+	return Q_max( ms, g_saberWindupMin->integer );
+}
+
 static void WP_ParseSaberStyleBlock( const char **p, saberStyleSheet_t *sheet )
 {
 	qboolean ownPhrases = qfalse;
@@ -2163,6 +2179,7 @@ static int s_swingRunStart[MAX_GENTITIES];
 static int s_swingId[MAX_GENTITIES];
 static int s_swingLastMove[MAX_GENTITIES];
 static int s_swingLastTimer[MAX_GENTITIES];
+static int s_strikeTime[MAX_GENTITIES];//last time each fighter was in a strike
 
 static void WP_SaberTrackSwingRun( gentity_t *self )
 {
@@ -2173,14 +2190,33 @@ static void WP_SaberTrackSwingRun( gentity_t *self )
 	{//a new strike
 		s_swingId[n]++;
 	}
+	if ( inAttack )
+	{
+		s_strikeTime[n] = level.time;
+	}
 	s_swingLastMove[n] = inAttack ? ps->saberMove : LS_NONE;
 	s_swingLastTimer[n] = ps->torsoAnimTimer;
+	//a roll stab's wind-up is the roll: guards react from the start of the roll, not the stab
+	extern qboolean PM_InRoll( playerState_t *ps );
+	static int s_rollStart[MAX_GENTITIES];
+	if ( PM_InRoll( (playerState_t *)ps ) )
+	{
+		if ( !s_rollStart[n] || s_rollStart[n] > level.time )
+		{
+			s_rollStart[n] = level.time;
+		}
+	}
+	else if ( ps->saberMove != LS_ROLL_STAB )
+	{
+		s_rollStart[n] = 0;
+	}
 	if ( ps->weapon == WP_SABER && !ps->saberInFlight && self->health > 0
 		&& ( WP_SaberSwinging( ps ) || PM_SaberInTransition( ps->saberMove ) ) )
 	{
 		if ( !s_swingRunStart[n] || s_swingRunStart[n] > level.time )
 		{
-			s_swingRunStart[n] = level.time;
+			s_swingRunStart[n] = ( ps->saberMove == LS_ROLL_STAB && s_rollStart[n] && level.time - s_rollStart[n] < 2000 )
+				? s_rollStart[n] : level.time;
 		}
 	}
 	else
@@ -2251,6 +2287,7 @@ void WP_SaberFollowThrough( gentity_t *ent, int left, int holdMs )
 	if ( ps->torsoAnimTimer > 0 )
 	{
 		ps->torsoAnimTimer += holdMs;
+		s_swingLastTimer[n] += holdMs;//(the same swing, held: not a new strike)
 	}
 	if ( ps->weaponTime > 0 )
 	{
@@ -2348,9 +2385,9 @@ static void WP_SaberGuardPay( gentity_t *ent, gentity_t *attacker, int cost )
 	{
 		ps->forcePowerRegenDebounceTime = pause;
 	}
-	if ( ( ent->s.number == 0 && g_debugBlock && g_debugBlock->integer ) || d_saberCombat->integer )
+	if ( ( ( ent->s.number == 0 || ( attacker && attacker->s.number == 0 ) ) && g_debugBlock && g_debugBlock->integer ) || d_saberCombat->integer )
 	{
-		gi.Printf( "guard: %s pays %d Force (%d left)\n", ent->NPC_type ? ent->NPC_type : "player", cost, ps->forcePower );
+		gi.Printf( "[%d] guard: %s pays %d Force (%d left)\n", level.time, ent->NPC_type ? ent->NPC_type : "player", cost, ps->forcePower );
 	}
 	if ( ps->forcePower > 0 )
 	{
@@ -2373,8 +2410,8 @@ static void WP_SaberGuardPay( gentity_t *ent, gentity_t *attacker, int cost )
 	}
 	if ( ( g_debugBlock && g_debugBlock->integer ) || d_saberCombat->integer )
 	{
-		gi.Printf( S_COLOR_RED "GUARD COLLAPSED:" S_COLOR_WHITE " %s is out of Force, Open for %d ms\n",
-			ent->NPC_type ? ent->NPC_type : "player", openMs );
+		gi.Printf( S_COLOR_RED "[%d] GUARD COLLAPSED:" S_COLOR_WHITE " %s is out of Force, Open for %d ms\n",
+			level.time, ent->NPC_type ? ent->NPC_type : "player", openMs );
 	}
 }
 
@@ -2488,13 +2525,109 @@ static qboolean WP_SaberGuardStop( gentity_t *attacker, gentity_t *defender, int
 }
 
 /*
+WP_SaberGuardShell (saber rules)
+
+A raised guard reaches g_saberGuardReach units out from the body. A live strike whose blade comes
+inside that, now or half a frame on, is stopped there - before it is inside the model.
+Returns the nearest such defender, and the spot on the blade nearest to them.
+*/
+extern cvar_t	*g_saberGuardReach;
+
+//is it the blade that's near them, and not just the hilt of a saber pointing some other way?
+static qboolean WP_BladeTowards( const vec3_t base, const vec3_t onBlade, const vec3_t bottom, const vec3_t top )
+{
+	extern qboolean G_FindClosestPointOnLineSegment( const vec3_t start, const vec3_t end, const vec3_t from, vec3_t result );
+	vec3_t	near;
+	G_FindClosestPointOnLineSegment( bottom, top, base, near );
+	return (qboolean)( Distance( base, onBlade ) >= Q_min( 8.0f, 0.35f * Distance( base, near ) ) );
+}
+
+//the same for a blade as it is now
+static qboolean WP_BladeTowardsEnt( const gentity_t *attacker, int saberNum, int bladeNum, const gentity_t *def )
+{
+	const bladeInfo_t &blade = attacker->client->ps.saber[saberNum].blade[bladeNum];
+	vec3_t	base, tip, bottom, top, onBlade, onAxis;
+	VectorCopy( blade.muzzlePoint, base );
+	VectorMA( base, blade.length, blade.muzzleDir, tip );
+	VectorCopy( def->currentOrigin, bottom );
+	VectorCopy( def->currentOrigin, top );
+	bottom[2] += def->mins[2];
+	top[2] += def->maxs[2];
+	ShortestLineSegBewteen2LineSegs( base, tip, bottom, top, onBlade, onAxis );
+	return WP_BladeTowards( base, onBlade, bottom, top );
+}
+
+static gentity_t *WP_SaberGuardShell( gentity_t *attacker, vec3_t baseOld, vec3_t endOld, vec3_t baseNew, vec3_t endNew, vec3_t spot )
+{
+	const float reach = g_saberGuardReach ? g_saberGuardReach->value : 14.0f;
+	if ( reach <= 0.0f )
+	{
+		return NULL;
+	}
+	//the blade half a frame on, at the speed it is moving
+	vec3_t baseNext, endNext, mins, maxs;
+	for ( int k = 0; k < 3; k++ )
+	{
+		baseNext[k] = baseNew[k] + ( baseNew[k] - baseOld[k] ) * 0.5f;
+		endNext[k] = endNew[k] + ( endNew[k] - endOld[k] ) * 0.5f;
+		mins[k] = Q_min( Q_min( baseNew[k], endNew[k] ), Q_min( baseNext[k], endNext[k] ) ) - 48.0f;
+		maxs[k] = Q_max( Q_max( baseNew[k], endNew[k] ), Q_max( baseNext[k], endNext[k] ) ) + 48.0f;
+	}
+	gentity_t	*list[64];
+	const int	n = gi.EntitiesInBox( mins, maxs, list, 64 );
+	gentity_t	*best = NULL;
+	float		bestDist = 9999.0f;
+	for ( int i = 0; i < n; i++ )
+	{
+		gentity_t *def = list[i];
+		if ( !def || def == attacker || !def->client || def->health <= 0
+			|| def->client->ps.saberLockTime > level.time || G_InCinematicSaberAnim( def )
+			|| ( def->client->playerTeam == attacker->client->playerTeam && def->enemy != attacker ) )
+		{
+			continue;
+		}
+		if ( WP_GuardState( def, attacker ) != GUARD_UP )
+		{
+			continue;
+		}
+		vec3_t bottom, top, onBlade, onAxis;
+		VectorCopy( def->currentOrigin, bottom );
+		VectorCopy( def->currentOrigin, top );
+		bottom[2] += def->mins[2];
+		top[2] += def->maxs[2];
+		const float shell = def->maxs[0] + reach;
+		float d = ShortestLineSegBewteen2LineSegs( baseNew, endNew, bottom, top, onBlade, onAxis );
+		if ( d > shell || !WP_BladeTowards( baseNew, onBlade, bottom, top ) )
+		{
+			d = ShortestLineSegBewteen2LineSegs( baseNext, endNext, bottom, top, onBlade, onAxis );
+			if ( d > shell || !WP_BladeTowards( baseNext, onBlade, bottom, top ) )
+			{
+				continue;
+			}
+			//(the spot on the blade as it is now)
+			ShortestLineSegBewteen2LineSegs( baseNew, endNew, bottom, top, onBlade, onAxis );
+		}
+		if ( d < bestDist )
+		{
+			bestDist = d;
+			best = def;
+			VectorCopy( onBlade, spot );
+		}
+	}
+	return best;
+}
+
+/*
 Cuts (saber rules, Stage 2)
 
 A real swing that reaches a saber fighter's body is a cut, and what it does comes from how much
 blade went through and where - not from a health number.
-- depth: the distance the blade's points travelled inside the model, added up over the swing's
-  frames (contact damage / the swing's base damage). Under g_saberCutDepth (half that on a limb)
-  it's a graze.
+- depth: how far the blade went through them, in units: each frame, the point on the blade that travelled
+  furthest inside the model, added up over the swing's frames, limbs and torso/head apart
+  (WP_SaberDepthAdd). A torso is about 15 to 20 through. Under g_saberCutDepth (5 on a limb) it's a graze.
+- one swing is one cut: once it has gone solid through a limb, the torso behind it isn't cut too.
+- someone on the floor: 5 units is a solid torso cut, and an arm in the way doesn't save them.
+- a stab-down on someone no longer lying down only makes a shallow cut.
 - graze, anywhere: a wound.
 - solid cut on a limb: a wound plus what that limb costs them (WP_SaberCutEffects). Never a kill
   on its own: the engine's "went through the limb" test says yes to every limb hit with
@@ -2517,6 +2650,8 @@ typedef enum
 } saberCut_t;
 
 extern cvar_t	*g_saberCutDepth;
+extern cvar_t	*g_debugBlade;
+extern void G_DebugLine( vec3_t A, vec3_t B, int duration, int color, qboolean deleteornot );
 extern cvar_t	*g_saberPlayerDamageScale;
 extern int G_BossStageSize( const gentity_t *ent );
 
@@ -2537,16 +2672,179 @@ static qboolean WP_HitLocIsLimb( int hl )
 	return qfalse;
 }
 
+//how far each point of the blade went through each victim this frame, in units. The old measure added up every
+//point and the overlap between traces (an arm could read 585), so almost any touch was a solid cut
+#define BLADE_POINTS	16
+static float	s_ptDepth[MAX_SABER_VICTIMS][BLADE_POINTS][2];//[0] torso and head, [1] limbs
+static int		s_limbLoc[MAX_SABER_VICTIMS];	//the limb it went through, if any
+static int		s_bladePoint = 0;		//which point of the blade is being traced
+static float	s_traceExtra = 0.0f;	//how much of the trace is past where the blade really is
+
+static void WP_SaberDepthAdd( int entNum, int loc, float depth )
+{
+	for ( int i = 0; i < numVictims; i++ )
+	{
+		if ( victimEntityNum[i] == entNum )
+		{
+			const qboolean limb = WP_HitLocIsLimb( loc );
+			if ( depth > 0.0f )
+			{
+				s_ptDepth[i][s_bladePoint][limb] += depth;
+			}
+			if ( limb && s_limbLoc[i] == HL_NONE )
+			{
+				s_limbLoc[i] = loc;
+			}
+			return;
+		}
+	}
+}
+
+#define BLADE_DEBUG_MS	4000	//how long g_debugBlade's lines stay up
+
+/*
+WP_SaberBodyDepth
+
+How much of one blade point's path this frame was inside ent, body part by body part. The damage trace
+can't say: the player's and bosses' is a fat one that only records ways in, never ways out, so brushing
+a hand counted the whole rest of the path, and an arm and a chest counted the air between them.
+This follows a thin line in and out of each part instead.
+*/
+static void WP_SaberBodyDepth( gentity_t *ent, const vec3_t start, const vec3_t dir, float len, vec3_t dmgDir, vec3_t bladeDir, saberType_t saberType )
+{
+	if ( len <= 0.0f || !ent || !ent->client || !ent->ghoul2.size() || ent->playerModel < 0 )
+	{
+		return;
+	}
+	const float			maxStretch = 20.0f;//no body part is thicker: a way out the model is missing
+	CCollisionRecord	rec[MAX_G2_COLLISIONS];
+	vec3_t				from, to, angles;
+	VectorCopy( start, from );
+	VectorMA( start, len, dir, to );
+	VectorSet( angles, 0, ent->client->ps.legsYaw, 0 );//(as the server's own trace)
+	gi.G2API_CollisionDetect( rec, ent->ghoul2, angles, ent->client->ps.origin, level.time, ent->s.number,
+		from, to, ent->s.modelScale, NULL, G2_COLLIDE, 10, 0.0f );
+
+	int			inSurf[MAX_G2_COLLISIONS], inLoc[MAX_G2_COLLISIONS];
+	int			numIn = 0;
+	float		last = 0.0f;
+	qboolean	first = qtrue;
+	for ( int z = 0; z <= MAX_G2_COLLISIONS; z++ )
+	{//(sorted by distance; one more round for a path that ends inside)
+		const qboolean end = (qboolean)( z == MAX_G2_COLLISIONS );
+		if ( !end && ( rec[z].mEntityNum != ent->s.number || rec[z].mModelIndex != ent->playerModel ) )
+		{//empty, or something they carry
+			continue;
+		}
+		const float at = end ? len : Q_min( rec[z].mDistance, len );
+		const qboolean wayIn = (qboolean)( !end && rec[z].mFlags == G2_FRONTFACE );
+		int loc = HL_NONE;
+		if ( !end && ( wayIn || first ) )
+		{
+			G_GetHitLocFromSurfName( ent, gi.G2API_GetSurfaceName( &ent->ghoul2[rec[z].mModelIndex], rec[z].mSurfaceIndex ),
+				&loc, rec[z].mCollisionPosition, dmgDir, bladeDir, MOD_SABER, saberType );
+		}
+		const qboolean beganInside = (qboolean)( !end && first && !wayIn );
+		if ( ( numIn > 0 || beganInside ) && at > last )
+		{
+			const float stretch = Q_min( at - last, maxStretch );
+			WP_SaberDepthAdd( ent->s.number, beganInside ? loc : inLoc[numIn - 1], stretch );
+			if ( g_debugBlade && g_debugBlade->integer )
+			{//red: inside them
+				vec3_t a, b;
+				VectorMA( start, last, dir, a );
+				VectorMA( start, last + stretch, dir, b );
+				G_DebugLine( a, b, BLADE_DEBUG_MS, 0x010000FF, qtrue );//(drawn through the body)
+			}
+		}
+		if ( end )
+		{
+			break;
+		}
+		if ( wayIn )
+		{
+			inSurf[numIn] = rec[z].mSurfaceIndex;
+			inLoc[numIn] = loc;
+			numIn++;
+		}
+		else if ( numIn > 0 )
+		{//out of that part (or whichever was entered last)
+			int out = numIn - 1;
+			for ( int k = numIn - 1; k >= 0; k-- )
+			{
+				if ( inSurf[k] == rec[z].mSurfaceIndex )
+				{
+					out = k;
+					break;
+				}
+			}
+			for ( int k = out; k < numIn - 1; k++ )
+			{
+				inSurf[k] = inSurf[k + 1];
+				inLoc[k] = inLoc[k + 1];
+			}
+			numIn--;
+		}
+		last = at;
+		first = qfalse;
+	}
+}
+
+static float WP_SaberFrameDepth( int i, int limb )
+{
+	float best = 0.0f;
+	for ( int p = 0; p < BLADE_POINTS; p++ )
+	{
+		best = Q_max( best, s_ptDepth[i][p][limb] );
+	}
+	return best;
+}
+
+//flat out: knocked down, on the ground, and not getting up yet
+static qboolean WP_LyingDown( gentity_t *ent )
+{
+	return (qboolean)( PM_InKnockDown( &ent->client->ps ) && !PM_InGetUp( &ent->client->ps )
+		&& ent->client->ps.groundEntityNum != ENTITYNUM_NONE );
+}
+
+//on the floor, or too low in a get-up to do anything about it. A body lying down is thinner the way a
+//blade comes at it than the depth a solid cut needs, so a swing right through one only read as a graze
+static qboolean WP_BodyIsDown( gentity_t *ent )
+{
+	playerState_t *ps = &ent->client->ps;
+	if ( ps->groundEntityNum == ENTITYNUM_NONE || !PM_InKnockDown( ps ) )
+	{
+		return qfalse;
+	}
+	return (qboolean)( PM_InKnockDownOnGround( ps )
+		|| ent->client->renderInfo.torsoPoint[2] - ( ent->currentOrigin[2] + ent->mins[2] ) < 24.0f );
+}
+
+//a chop at someone on the floor only gets down to them as the strike ends, so for a moment after it
+//the blade still cuts them (nobody standing: for them only the strike itself cuts)
+#define SABER_FLOOR_CUT_TIME 200
+static qboolean WP_SaberStillChopping( gentity_t *ent, gentity_t *victim )
+{
+	if ( !WP_SaberRules() || !ent->client || !victim->client || ent->client->ps.saberInFlight
+		|| ent->client->ps.saberBlocked != BLOCKED_NONE
+		|| PM_SaberInAttack( ent->client->ps.saberMove ) || PM_SaberInStart( ent->client->ps.saberMove ) )
+	{
+		return qfalse;
+	}
+	const int since = level.time - s_strikeTime[ent->s.number];
+	return (qboolean)( since >= 0 && since <= SABER_FLOOR_CUT_TIME && WP_BodyIsDown( victim ) );
+}
+
 //returns the cut this frame made it (CUT_NONE = nothing worse than the swing has already done)
-//and the health to take for it
-static saberCut_t WP_SaberCutResolve( gentity_t *attacker, gentity_t *victim, float depth, int hitLoc, qboolean through, int *damage )
+//and the health to take for it. *hitLocPtr may move to the limb, when that's where the solid cut is
+static saberCut_t WP_SaberCutResolve( gentity_t *attacker, gentity_t *victim, float coreDepth, float limbDepth, int limbLoc, int *hitLocPtr, qboolean through, int *damage )
 {
 	static int		s_by[MAX_GENTITIES];
 	static int		s_id[MAX_GENTITIES];
 	static int		s_time[MAX_GENTITIES];
 	static int		s_level[MAX_GENTITIES];
 	static int		s_dealt[MAX_GENTITIES];
-	static float	s_depth[MAX_GENTITIES];
+	static float	s_depth[MAX_GENTITIES][2];//[0] torso and head, [1] limbs: an arm's depth doesn't make a nick a kill
 	const int v = victim->s.number;
 	const int id = s_swingId[attacker->s.number];
 	if ( s_by[v] != attacker->s.number + 1 || s_id[v] != id
@@ -2556,16 +2854,41 @@ static saberCut_t WP_SaberCutResolve( gentity_t *attacker, gentity_t *victim, fl
 		s_id[v] = id;
 		s_level[v] = CUT_NONE;
 		s_dealt[v] = 0;
-		s_depth[v] = 0.0f;
+		s_depth[v][0] = s_depth[v][1] = 0.0f;
 	}
 	s_time[v] = level.time;
-	s_depth[v] += depth;
 
 	const qboolean	isPlayer = (qboolean)( victim->s.number < MAX_CLIENTS );
+	const float		solid = g_saberCutDepth ? g_saberCutDepth->value : 7.0f;
+	const float		solidThin = Q_min( solid, 5.0f );//a limb, or someone lying down
+	const qboolean	down = WP_BodyIsDown( victim );
+	const float		solidCore = down ? solidThin : solid;
+	s_depth[v][0] += coreDepth;
+	s_depth[v][1] += limbDepth;
+	if ( !WP_HitLocIsLimb( *hitLocPtr ) && limbLoc != HL_NONE && s_depth[v][0] < solidCore && s_depth[v][1] >= solidThin )
+	{//the torso was only nicked; the limb is what it went through
+		*hitLocPtr = limbLoc;
+	}
+	else if ( WP_HitLocIsLimb( *hitLocPtr ) && ( down || s_depth[v][1] < solidThin )
+		&& ( s_depth[v][0] >= solidCore || s_depth[v][0] > s_depth[v][1] ) )
+	{//the other way round: an arm was only nicked on the way through the torso
+	 //(on someone down an arm in the way doesn't save them)
+		*hitLocPtr = HL_CHEST;
+	}
+	else if ( !WP_HitLocIsLimb( *hitLocPtr ) && limbLoc != HL_NONE && s_depth[v][0] < 0.5f && s_depth[v][1] >= 0.5f )
+	{//only the limb was really touched
+		*hitLocPtr = limbLoc;
+	}
+	const int		hitLoc = *hitLocPtr;
 	const qboolean	limb = WP_HitLocIsLimb( hitLoc );
-	const float		need = ( g_saberCutDepth ? g_saberCutDepth->value : 10.0f ) * ( limb ? 0.5f : 1.0f );
+	const float		total = s_depth[v][limb];
+	const float		need = limb ? solidThin : solidCore;
 	saberCut_t		cut;
-	if ( s_depth[v] < need )
+	if ( total < 0.5f )
+	{//only the part of the trace ahead of the blade touched them: it isn't there yet
+		return CUT_NONE;
+	}
+	if ( total < need )
 	{
 		cut = CUT_GRAZE;
 	}
@@ -2577,12 +2900,24 @@ static saberCut_t WP_SaberCutResolve( gentity_t *attacker, gentity_t *victim, fl
 	{
 		cut = CUT_KILL;
 	}
+	const char *note = "";
+	if ( cut == CUT_KILL && PM_StabDownAnim( attacker->client->ps.torsoAnim ) && !WP_LyingDown( victim ) )
+	{
+		cut = CUT_GRAZE;
+		note = " (stab-down, but they're getting up: shallow)";
+	}
+	if ( !limb && s_level[v] == CUT_LIMB && !down )
+	{
+		cut = CUT_GRAZE;
+		note = " (the limb took this swing)";
+	}
 	if ( g_debugDamage->integer )
 	{
-		gi.Printf( "cut: %s on %d, depth %.1f (solid at %.1f), hitloc %d%s%s -> %s%s\n",
-			attacker->NPC_type ? attacker->NPC_type : "player", v, s_depth[v], need, hitLoc,
-			limb ? " limb" : " core", through ? " through" : "",
-			cut == CUT_GRAZE ? "GRAZE" : ( cut == CUT_LIMB ? "LIMB" : "KILL" ),
+		gi.Printf( "cut: %s on %d, depth %.1f (solid at %.1f; so far torso %.1f limb %.1f, this frame %.1f / %.1f), hitloc %d%s%s -> %s%s%s\n",
+			attacker->NPC_type ? attacker->NPC_type : "player", v, total, need,
+			s_depth[v][0], s_depth[v][1], coreDepth, limbDepth, hitLoc,
+			limb ? " limb" : " core", down ? " DOWN" : ( through ? " through" : "" ),
+			cut == CUT_GRAZE ? "GRAZE" : ( cut == CUT_LIMB ? "LIMB" : "KILL" ), note,
 			cut <= s_level[v] ? " (no worse than this swing has done)" : "" );
 	}
 	if ( cut <= s_level[v] )
@@ -2606,7 +2941,9 @@ static saberCut_t WP_SaberCutResolve( gentity_t *attacker, gentity_t *victim, fl
 	else
 	{
 		const int stage = G_BossStageSize( victim );
-		take = (int)ceil( ( stage ? stage : victim->max_health ) / 3.0f ) - s_dealt[v];
+		//a shallow cut on the torso or head takes half; a limb cut a third (three wounds finish)
+		const float part = ( cut == CUT_GRAZE && !limb ) ? 2.0f : 3.0f;
+		take = (int)ceil( ( stage ? stage : victim->max_health ) / part ) - s_dealt[v];
 	}
 	take = Q_max( 1, take );
 	s_level[v] = cut;
@@ -2995,6 +3332,96 @@ static qboolean WP_ClashBlock( gentity_t *player, gentity_t *attacker, vec3_t hi
 }
 
 /*
+WP_SaberTradeClash (saber rules, g_saberTradeClash)
+
+Both fighters are in live strikes and one blade reaches the other's body while the two blades are
+almost touching (within g_saberTradeClash units). The blades met on screen, so it is a clash, not a
+cut: both swings bounce, sparks and clang, no damage, no Force cost. The same for player and NPCs.
+A trade where the blades are well apart still cuts (whoever gets there first).
+Returns qtrue if it clashed.
+*/
+extern cvar_t *g_saberTradeClash;
+static qboolean WP_DetSaberLockGate( gentity_t *a, gentity_t *b, int aPow, int bPow, qboolean forceLock );
+qboolean WP_SabersCheckLock( gentity_t *ent1, gentity_t *ent2 );
+void WP_SaberBlockEffect( gentity_t *attacker, int saberNum, int bladeNum, vec3_t position, vec3_t normal, qboolean cutNotBlock );
+static qboolean WP_SaberTradeClash( gentity_t *attacker, gentity_t *victim, int saberNum, int bladeNum )
+{
+	const float gap = g_saberTradeClash ? g_saberTradeClash->value : 0.0f;
+	if ( gap <= 0.0f || !WP_SaberRules() || !attacker || !attacker->client || !victim || !victim->client
+		|| victim->health <= 0 || attacker == victim )
+	{
+		return qfalse;
+	}
+	playerState_t *aps = &attacker->client->ps;
+	playerState_t *vps = &victim->client->ps;
+	if ( vps->weapon != WP_SABER || !vps->SaberActive() || vps->saberInFlight || aps->saberInFlight )
+	{
+		return qfalse;
+	}
+	if ( !( PM_SaberInAttack( aps->saberMove ) || PM_SaberInSpecialAttack( aps->torsoAnim ) )
+		|| !( PM_SaberInAttack( vps->saberMove ) || PM_SaberInSpecialAttack( vps->torsoAnim ) ) )
+	{//both have to be in a live strike
+		return qfalse;
+	}
+	const bladeInfo_t *ab = &aps->saber[saberNum].blade[bladeNum];
+	vec3_t aTip, onA, onV, best = { 0 };
+	VectorMA( ab->muzzlePoint, ab->length, ab->muzzleDir, aTip );
+	float bestDist = 9999.0f;
+	for ( int s = 0; s < ( vps->dualSabers ? 2 : 1 ); s++ )
+	{
+		for ( int b = 0; b < vps->saber[s].numBlades; b++ )
+		{
+			const bladeInfo_t *vb = &vps->saber[s].blade[b];
+			if ( !vb->active || vb->length <= 0.0f )
+			{
+				continue;
+			}
+			vec3_t vTip;
+			VectorMA( vb->muzzlePoint, vb->length, vb->muzzleDir, vTip );
+			const float d = ShortestLineSegBewteen2LineSegs( (float *)ab->muzzlePoint, aTip, (float *)vb->muzzlePoint, vTip, onA, onV );
+			if ( d < bestDist )
+			{
+				bestDist = d;
+				VectorAdd( onA, onV, best );
+				VectorScale( best, 0.5f, best );
+			}
+		}
+	}
+	if ( bestDist > gap )
+	{
+		return qfalse;
+	}
+	if ( WP_DetSaberLockGate( attacker, victim, 0, 0, qfalse ) && WP_SabersCheckLock( attacker, victim ) )
+	{//two heavy swings met: a saber lock, not a bounce
+		if ( g_debugBlock && g_debugBlock->integer && ( attacker->s.number == 0 || victim->s.number == 0 ) )
+		{
+			gi.Printf( "[%d] " S_COLOR_CYAN "TRADE LOCK" S_COLOR_WHITE " %s and %s met with heavy swings: saber lock\n",
+				level.time, attacker->NPC_type ? attacker->NPC_type : "player", victim->NPC_type ? victim->NPC_type : "player" );
+		}
+		return qtrue;
+	}
+	const qboolean already = (qboolean)( aps->saberBlocked == BLOCKED_ATK_BOUNCE && vps->saberBlocked == BLOCKED_ATK_BOUNCE );
+	aps->saberBounceMove = PM_SaberBounceForAttack( aps->saberMove );
+	aps->saberBlocked = BLOCKED_ATK_BOUNCE;
+	aps->saberEventFlags |= SEF_BLOCKED;
+	vps->saberBounceMove = PM_SaberBounceForAttack( vps->saberMove );
+	vps->saberBlocked = BLOCKED_ATK_BOUNCE;
+	vps->saberEventFlags |= SEF_BLOCKED;
+	if ( !already )
+	{
+		vec3_t up = { 0, 0, 1 };
+		WP_SaberBlockEffect( attacker, saberNum, bladeNum, best, up, qfalse );
+		WP_SaberBlockSound( attacker, victim, saberNum, bladeNum );
+		if ( g_debugBlock && g_debugBlock->integer && ( attacker->s.number == 0 || victim->s.number == 0 ) )
+		{
+			gi.Printf( "[%d] " S_COLOR_CYAN "TRADE CLASH" S_COLOR_WHITE " %s and %s were both striking, blades %.1f apart: both bounce\n",
+				level.time, attacker->NPC_type ? attacker->NPC_type : "player", victim->NPC_type ? victim->NPC_type : "player", bestDist );
+		}
+	}
+	return qtrue;
+}
+
+/*
 Hit-stop and camera kick (JKEnhanced saber rules, Stage 5)
 
 WP_SaberHitStop: a cut catches for a moment. The fighter is frozen on the contact frame for
@@ -3125,6 +3552,9 @@ static void WP_SaberHitStop( gentity_t *ent )
 	if ( ps->torsoAnimTimer > 0 )
 	{
 		ps->torsoAnimTimer += ms;
+		//(not a new strike: WP_SaberTrackSwingRun reads a longer timer as one, and each new
+		//"swing" could wound again - three leg wounds from one swing killed a reborn_new)
+		s_swingLastTimer[ent->s.number] += ms;
 	}
 	if ( legs && ps->legsAnimTimer > 0 )
 	{
@@ -3233,11 +3663,13 @@ static void WP_ReportBlockFail( gentity_t *player, gentity_t *attacker, int dama
 	const qboolean recentNote = (qboolean)( s_blockFailNote && level.time - s_blockFailNoteTime <= 300 );
 	//(saber rules: block can read as "active" for a moment after it's released, but a swing has no guard)
 	const qboolean midSwing = (qboolean)( WP_SaberRules() && WP_SaberSwinging( ps ) );
-	gi.Printf( "%s" S_COLOR_WHITE " vs %s (style %d%s): %d dmg, hitloc %d | %s | block %s%s, Force %d, box %s | move %s%s%s | attacker at %.0f deg%s\n",
+	const int attMove = ( attacker && attacker->client ) ? attacker->client->ps.saberMove : -1;
+	gi.Printf( "%s" S_COLOR_WHITE " vs %s (style %d%s, his move %s): %d dmg, hitloc %d | %s | block %s%s, Force %d, box %s | move %s%s%s | attacker at %.0f deg%s\n",
 		( ( held || active ) && !midSwing ) ? S_COLOR_RED "BLOCK FAILED" : S_COLOR_YELLOW "HIT (not blocking)",
 		attacker && attacker->NPC_type ? attacker->NPC_type : "?",
 		attacker && attacker->client ? attacker->client->ps.saberAnimLevel : 0,
 		attacker && WP_IsHeavyAttack( attacker ) ? ", HEAVY" : "",
+		attMove >= 0 && attMove < LS_MOVE_MAX ? saberMoveData[attMove].name : "?",
 		damage, hitLoc,
 		recentNote ? s_blockFailNote : ( midSwing ? "you were mid-swing (wind-up, strike or transition): a swing is not a guard"
 			: ( ( held || active ) ? "blade reached you without hitting your saber (angle/reach/box)" : "block button not held" ) ),
@@ -3247,7 +3679,7 @@ static void WP_ReportBlockFail( gentity_t *player, gentity_t *attacker, int dama
 		!TIMER_Done( player, "parryStaggered" ) ? " STAGGERED" : "",
 		angle, angle > 100.0f ? " (BEHIND)" : ( angle > 60.0f ? " (side)" : "" ) );
 }
-qboolean WP_SaberApplyDamage( gentity_t *ent, float baseDamage, int baseDFlags,
+qboolean WP_SaberApplyDamage( gentity_t *ent, float bladeDamage, int baseDFlags,
 							 qboolean brokenParry, int saberNum, int bladeNum, qboolean thrownSaber )
 {
 	qboolean	didDamage = qfalse;
@@ -3282,6 +3714,7 @@ qboolean WP_SaberApplyDamage( gentity_t *ent, float baseDamage, int baseDFlags,
 						|| victim->client->NPC_class == CLASS_WAMPA
 						|| ( victim->NPC && ( victim->NPC->aiFlags & (NPCAI_BOSS_CHARACTER|NPCAI_SUBBOSS_CHARACTER) ) ) ) );
 				const float rawContactDmg = totalDmg[i];
+				const float baseDamage = ( bladeDamage > 0.0f && bladeDamage < 2.5f && WP_SaberStillChopping( ent, victim ) ) ? 2.5f : bladeDamage;
 
 				if ( victim->e_DieFunc == dieF_maglock_die )
 				{//*sigh*, special check for maglocks
@@ -3309,7 +3742,7 @@ qboolean WP_SaberApplyDamage( gentity_t *ent, float baseDamage, int baseDFlags,
 				//the normal tiered (capped) hit, once per swing.
 				const qboolean finisher = (qboolean)( victim->client && victim->s.number >= MAX_CLIENTS
 					&& ( ( PM_SuperBreakWinAnim( ent->client->ps.torsoAnim ) && PM_SuperBreakLoseAnim( victim->client->ps.torsoAnim ) )
-						|| ( PM_StabDownAnim( ent->client->ps.torsoAnim ) && PM_InKnockDown( &victim->client->ps ) ) ) );
+						|| ( PM_StabDownAnim( ent->client->ps.torsoAnim ) && WP_LyingDown( victim ) ) ) );
 				if ( totalDmg[i] > 0 )
 				{//actually want to do *some* damage here
 					if ( victim->client
@@ -3596,10 +4029,23 @@ qboolean WP_SaberApplyDamage( gentity_t *ent, float baseDamage, int baseDFlags,
 						//JKEnhanced saber rules: a real swing on a saber fighter is a cut - how much blade, and where
 						saberCut_t cut = CUT_NONE;
 						const qboolean cutWasOpen = (qboolean)( WP_SaberRules() && WP_SaberOpenTime( victim ) > 0 );
+						if ( damage > 0 && !finisher && !thrownSaber && WP_SaberTradeClash( ent, victim, saberNum, bladeNum ) )
+						{//both striking and the blades met: a clash, not a cut
+							continue;
+						}
+						if ( WP_SaberRules() && saberFighter && victim->client && victim->health > 0 && damage > 0
+							&& !( dFlags & DAMAGE_NO_DAMAGE )
+							&& ( finisher || thrownSaber || baseDamage < 2.5f ) && g_debugDamage->integer )
+						{//why the cut rules didn't decide this hit (a saber fighter took raw contact damage)
+							gi.Printf( "[%d] saber: no cut rule on %d: %s%s%s(base %.1f, %s move %s)\n", level.time, victim->s.number,
+								finisher ? "finisher " : "", thrownSaber ? "thrown " : "", baseDamage < 2.5f ? "low base " : "",
+								baseDamage, ent->NPC_type ? ent->NPC_type : "player",
+								ent->client->ps.saberMove >= 0 && ent->client->ps.saberMove < LS_MOVE_MAX ? saberMoveData[ent->client->ps.saberMove].name : "?" );
+						}
 						if ( WP_SaberRules() && saberFighter && !finisher && !thrownSaber && baseDamage >= 2.5f
 							&& victim->client && victim->health > 0 && damage > 0 )
 						{
-							cut = WP_SaberCutResolve( ent, victim, rawContactDmg / baseDamage, hitLoc[i],
+							cut = WP_SaberCutResolve( ent, victim, WP_SaberFrameDepth( i, 0 ), WP_SaberFrameDepth( i, 1 ), s_limbLoc[i], &hitLoc[i],
 								(qboolean)( hitDismember[i] && WP_HitLocIsLimb( hitDismemberLoc[i] ) ), &damage );
 							if ( cut == CUT_NONE )
 							{//this frame added nothing to what the swing has already done
@@ -4426,6 +4872,11 @@ qboolean WP_SaberDamageEffects( trace_t *tr, const vec3_t start, float length, f
 			if ( doDmg > 0 )
 			{
 				WP_SaberDamageAdd( 1.0, hitEntNum[i], dmgDir, bladeVec, hitEntNormal[i], hitEntPoint[i], ceil(doDmg), hitEntStartFrac[i], trHitLoc[i], trDismember[i], trDismemberLoc[i] );
+				//the part of this path that was inside them, up to where the blade really is
+				if ( dmg > 0.0f && WP_SaberRules() )
+				{
+					WP_SaberBodyDepth( &g_entities[hitEntNum[i]], start, dmgDir, length - s_traceExtra, dmgDir, bladeDir, saberType );
+				}
 			}
 		}
 	}
@@ -4529,6 +4980,38 @@ qboolean G_InCinematicSaberAnim( gentity_t *self )
 	return qfalse;
 }
 
+//JKEnhanced saber rules: a lightsaber isn't stopped by walls or floors. If the world is what this
+//trace hit, look again without it for someone the blade reaches (a blade dragged along the floor
+//used to miss the man lying on it). Nobody behind a wall: the two fighters need a clear line.
+static void WP_SaberTracePastWorld( trace_t *tr, const gentity_t *attacker, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, int mask, EG2_Collision g2 )
+{
+	if ( tr->entityNum != ENTITYNUM_WORLD || !WP_SaberRules() || !attacker || !attacker->client || attacker->client->ps.saberInFlight )
+	{
+		return;
+	}
+	trace_t tr2;
+	gi.trace( &tr2, start, mins, maxs, end, attacker->s.number, mask & ~MASK_SOLID, g2, 10 );
+	if ( tr2.entityNum >= ENTITYNUM_WORLD )
+	{
+		return;
+	}
+	const gentity_t *who = &g_entities[tr2.entityNum];
+	if ( !who->client )
+	{
+		who = who->owner;//(their saber)
+	}
+	if ( !who || !who->client || who == attacker )
+	{
+		return;
+	}
+	trace_t clear;
+	gi.trace( &clear, attacker->currentOrigin, NULL, NULL, who->currentOrigin, attacker->s.number, MASK_SOLID, (EG2_Collision)0, 0 );
+	if ( clear.fraction >= 1.0f )
+	{
+		*tr = tr2;
+	}
+}
+
 #define SABER_COLLISION_DIST 6//was 2//was 4//was 8//was 16
 extern qboolean InFront( vec3_t spot, vec3_t from, vec3_t fromAngles, float threshHold = 0.0f );
 qboolean WP_SaberDamageForTrace( int ignore, vec3_t start, vec3_t end, float dmg,
@@ -4543,6 +5026,7 @@ qboolean WP_SaberDamageForTrace( int ignore, vec3_t start, vec3_t end, float dmg
 
 	vec3_t		end2;
 	VectorCopy( end, end2 );
+	s_traceExtra = extrapolate ? SABER_EXTRAPOLATE_DIST : 0.0f;
 	if ( extrapolate )
 	{
 		//NOTE: since we can no longer use the predicted point, extrapolate the trace some.
@@ -4553,10 +5037,9 @@ qboolean WP_SaberDamageForTrace( int ignore, vec3_t start, vec3_t end, float dmg
 		VectorMA( end2, SABER_EXTRAPOLATE_DIST, diff, end2 );
 	}
 
+	float useRadiusForDamage = 0;
 	if ( !noGhoul )
 	{
-		float useRadiusForDamage = 0;
-
 		if ( attacker
 			&& attacker->client )
 		{//see if we're not drawing the blade, if so, do a trace based on radius of blade (because the radius is being used to simulate a larger/smaller piece of a solid weapon)...
@@ -4625,6 +5108,11 @@ qboolean WP_SaberDamageForTrace( int ignore, vec3_t start, vec3_t end, float dmg
 		return qfalse;
 	}
 
+	{
+		const vec3_t fatMins = { -useRadiusForDamage, -useRadiusForDamage, -useRadiusForDamage };
+		const vec3_t fatMaxs = { useRadiusForDamage, useRadiusForDamage, useRadiusForDamage };
+		WP_SaberTracePastWorld( &tr, attacker, start, fatMins, fatMaxs, end2, mask, noGhoul ? G2_NOCOLLIDE : G2_COLLIDE );
+	}
 	if ( tr.entityNum == ENTITYNUM_WORLD )
 	{
 		if ( attacker && attacker->client && (attacker->client->ps.saber[saberNum].saberFlags&SFL_BOUNCE_ON_WALLS) )
@@ -4699,9 +5187,18 @@ qboolean WP_SaberDamageForTrace( int ignore, vec3_t start, vec3_t end, float dmg
 			{//JKEnhanced "a blade in the way"
 				const guardState_t gs = WP_GuardState( owner, attacker );
 				if ( gs == GUARD_UP )
-				{//a raised guard stops it, wherever the two blades happen to be
-					sabersIntersect = qtrue;
-					sabersDist = 0;
+				{
+					if ( ( PM_SaberInAttack( attacker->client->ps.saberMove ) || PM_SaberInSpecialAttack( attacker->client->ps.torsoAnim ) )
+						&& WP_BladeTowardsEnt( attacker, saberNum, bladeNum, owner ) )
+					{//a raised guard stops a strike, wherever the two blades happen to be
+						sabersIntersect = qtrue;
+						sabersDist = 0;
+					}
+					else
+					{//a wind-up, a resting saber, or a strike still pointing away: only if the blades really meet
+					 //(it used to clash with the saber out on their far side). If it reaches the body it's stopped below.
+						guardMiss = qtrue;
+					}
 				}
 				else if ( owner->client->ps.saberLockTime < level.time )
 				{//no guard (standing, swinging, staggered, busy with a Force power): the saber still stops a
@@ -4741,6 +5238,7 @@ qboolean WP_SaberDamageForTrace( int ignore, vec3_t start, vec3_t end, float dmg
 				//re-try the trace without checking for lightsabers
 				//(JKEnhanced saber rules: no guard in the way - against the model, so the cut lands where the blade is)
 				gi.trace ( &tr, start, NULL, NULL, end2, ignore, mask&~CONTENTS_LIGHTSABER, ( guardMiss && !noGhoul ) ? G2_COLLIDE : G2_NOCOLLIDE, 10 );
+				WP_SaberTracePastWorld( &tr, attacker, start, NULL, NULL, end2, mask&~CONTENTS_LIGHTSABER, ( guardMiss && !noGhoul ) ? G2_COLLIDE : G2_NOCOLLIDE );
 				if ( tr.entityNum == ENTITYNUM_WORLD )
 				{
  					return qtrue;
@@ -4913,10 +5411,14 @@ qboolean WP_SaberDamageForTrace( int ignore, vec3_t start, vec3_t end, float dmg
 		const qboolean rulesSwing = (qboolean)( WP_SaberRules() && attacker && attacker->client
 			&& !attacker->client->ps.saberInFlight );
 		if ( rulesSwing && hitEnt && hitEnt->client && hitEnt != attacker
-			&& ( PM_SaberInAttack( attacker->client->ps.saberMove ) || PM_SaberInSpecialAttack( attacker->client->ps.torsoAnim ) )//a live strike, not a wind-up brushing them
 			&& WP_GuardState( hitEnt, attacker ) == GUARD_UP )
 		{//JKEnhanced saber rules: the blade got round the guard's box, but the guard is up and facing it -
 		 //stopped all the same (same cost and bounce as a hit on the box)
+			if ( !PM_SaberInAttack( attacker->client->ps.saberMove ) && !PM_SaberInSpecialAttack( attacker->client->ps.torsoAnim ) )
+			{//not a live strike (a wind-up, a bounce or the move between two strikes): it can't cut
+			 //through a raised guard, and it costs the guard nothing
+				return qfalse;
+			}
 			VectorCopy( tr.endpos, saberHitLocation );
 			WP_SaberGuardStop( attacker, hitEnt, saberNum, bladeNum, WP_IsHeavyAttack( attacker ),
 				PM_PowerLevelForSaberAnim( &attacker->client->ps, saberNum ) );
@@ -5716,7 +6218,7 @@ qboolean WP_SabersCheckLock2( gentity_t *attacker, gentity_t *defender, sabersLo
 	//DONE!
 	{//JKEnhanced g_saberDeterministic: no new lock between these two for a while (WP_DetSaberLockGate)
 		extern cvar_t *g_saberDeterministic;
-		if ( g_saberDeterministic && g_saberDeterministic->integer )
+		if ( ( g_saberDeterministic && g_saberDeterministic->integer ) || WP_SaberRules() )
 		{
 			TIMER_Set( attacker, "saberLockCD", 8000 );
 			TIMER_Set( defender, "saberLockCD", 8000 );
@@ -6298,7 +6800,7 @@ qboolean WP_InPerfectParryWindowVs( const gentity_t *self, const gentity_t *atta
 			gi.Printf( "parry: tap %d ms before the hit, window %d ms (%s%s) -> %s\n", since, window,
 				missile ? "missile" : ( attacker && attacker->NPC_type ? attacker->NPC_type : "?" ),
 				( !missile && WP_IsHeavyAttack( attacker ) ) ? ", heavy" : "",
-				in ? S_COLOR_GREEN "PERFECT" : S_COLOR_YELLOW "too late" );
+				in ? S_COLOR_GREEN "PERFECT" : S_COLOR_YELLOW "too early" );//(the tap came more than the window before the hit)
 		}
 	}
 	return in;
@@ -6516,14 +7018,37 @@ Saber clashes resolve from things the player did or can see, not hidden dice:
 - knockaways come from a perfect parry (player timing, or an NPC reading a predictable attack:
   WP_NPCPerfectParry), or Saber Defense 3 vs a Fast swing (blocking in a Strong stance no longer does);
 - a swing pushes through a clash only at power 3 (no 50/50 at power 2);
-- saber locks: only when both swings are heavy (power 3), at most once per 8 s per pair.
+- saber locks: only when both swings are heavy (power 3), at most once per 8 s per pair
+  (saber rules: both a heavy/kata or a Strong/Desann strike; a trade clash of two such swings locks too).
 0 = the stock rolls.
 */
 extern cvar_t *g_saberDeterministic;
 extern cvar_t *g_debugSaberLock;
+//a heavy swing (saber rules): a telegraphed heavy or kata, or any strike in the Strong or Desann style
+static qboolean WP_SaberSwingIsHeavy( const gentity_t *ent )
+{
+	const playerState_t *ps = &ent->client->ps;
+	if ( WP_IsHeavyAttack( ent ) )
+	{
+		return qtrue;
+	}
+	return (qboolean)( ( ps->saberAnimLevel == SS_STRONG || ps->saberAnimLevel == SS_DESANN )
+		&& PM_SaberInAttack( ps->saberMove ) );
+}
+
 static qboolean WP_DetSaberLockGate( gentity_t *a, gentity_t *b, int aPow, int bPow, qboolean forceLock )
 {
-	if ( g_debugSaberLock->integer || forceLock )
+	if ( g_debugSaberLock->integer )
+	{
+		return qtrue;
+	}
+	if ( WP_SaberRules() )
+	{//saber rules: two heavy swings can lock, nothing else (user, 2026-12-10). No Kyle extra-lock roll,
+	 //no lock against a guard.
+		return (qboolean)( a->client && b->client && WP_SaberSwingIsHeavy( a ) && WP_SaberSwingIsHeavy( b )
+			&& TIMER_Done( a, "saberLockCD" ) && TIMER_Done( b, "saberLockCD" ) );
+	}
+	if ( forceLock )
 	{
 		return qtrue;
 	}
@@ -7164,6 +7689,9 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 		victimEntityNum[ven] = ENTITYNUM_NONE;
 	}
 	memset( totalDmg, 0, sizeof( totalDmg) );
+	memset( s_ptDepth, 0, sizeof( s_ptDepth ) );
+	memset( s_limbLoc, HL_NONE, sizeof( s_limbLoc ) );
+	s_bladePoint = 0;
 	memset( dmgDir, 0, sizeof( dmgDir ) );
 	memset( dmgNormal, 0, sizeof( dmgNormal ) );
 	memset( dmgSpot, 0, sizeof( dmgSpot ) );
@@ -7380,8 +7908,9 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 				baseDamage = 0;
 			}
 			else if ( ent->client->ps.weaponstate == WEAPON_FIRING && ent->client->ps.saberBlocked == BLOCKED_NONE &&
-				( PM_SaberInAttack(ent->client->ps.saberMove) || PM_SaberInSpecialAttack( ent->client->ps.torsoAnim ) || PM_SpinningSaberAnim(ent->client->ps.torsoAnim) || entPowerLevel > FORCE_LEVEL_2 || (WP_SaberBladeDoTransitionDamage( &ent->client->ps.saber[saberNum], bladeNum )&&PM_SaberInTransitionAny(ent->client->ps.saberMove)) ) )// || ent->client->ps.saberAnimLevel == SS_STAFF ) )
+				( PM_SaberInAttack(ent->client->ps.saberMove) || PM_SaberInSpecialAttack( ent->client->ps.torsoAnim ) || PM_SpinningSaberAnim(ent->client->ps.torsoAnim) || ( entPowerLevel > FORCE_LEVEL_2 && !WP_SaberRules() ) || (WP_SaberBladeDoTransitionDamage( &ent->client->ps.saber[saberNum], bladeNum )&&( WP_SaberRules() ? PM_SaberInTransition(ent->client->ps.saberMove) : PM_SaberInTransitionAny(ent->client->ps.saberMove) )) ) )// || ent->client->ps.saberAnimLevel == SS_STAFF ) )
 			{//normal attack swing swinging/spinning (or if using strong set), do normal damage //FIXME: or if using staff?
+				//(saber rules: only the strike cuts, in every style - never a wind-up or a return)
 				//FIXME: more damage for higher attack power levels?
 				//		More damage based on length/color of saber?
 				//FIXME: Desann does double damage?
@@ -7422,7 +7951,7 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 			else
 			{//saber is transitioning, defending or idle, don't do as much damage
 				//FIXME: strong attacks and returns should do damage and be unblockable
-				if ( g_timescale->value < 1.0 )
+				if ( g_timescale->value < 1.0 && !WP_SaberRules() )
 				{//in slow mo or force speed, we need to do damage during the transitions
 					if ( g_saberRealisticCombat->integer )
 					{
@@ -7573,7 +8102,42 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 	VectorMA( baseNew, ent->client->ps.saber[saberNum].blade[bladeNum].length, md2, endNew );
 
 	sabersCrossed = -1;
-	if ( VectorCompare2( baseOld, baseNew ) && VectorCompare2( endOld, endNew ) )
+	gentity_t	*shellDef = NULL;
+	vec3_t		shellSpot;
+	if ( WP_SaberRules() && ent->health > 0 && !ent->client->ps.saberInFlight
+		&& ent->client->ps.saberLockTime < level.time && ent->client->ps.saberBlocked == BLOCKED_NONE
+		&& ( PM_SaberInAttack( ent->client->ps.saberMove ) || PM_SaberInSpecialAttack( ent->client->ps.torsoAnim ) ) )
+	{//JKEnhanced saber rules: a raised guard stops the strike out in front of the body, not inside it
+		shellDef = WP_SaberGuardShell( ent, baseOld, endOld, baseNew, endNew, shellSpot );
+		if ( g_debugBlade && g_debugBlade->integer )
+		{//the blade, each frame of a strike: blue yours, yellow theirs, green where a guard stopped it
+		 //(20 a second, at the blade as last drawn: in a fast swing the blade on screen is already past the newest one)
+			const int color = shellDef ? 0x00FF00 : ( ent->s.number ? 0x00FFFF : 0xFF8000 );
+			G_DebugLine( baseNew, endNew, BLADE_DEBUG_MS, color, qtrue );
+			G_DebugLine( endOld, endNew, BLADE_DEBUG_MS, color, qtrue );//the tip's path: everything between two blades was checked too
+		}
+	}
+	if ( shellDef )
+	{
+		const int defSaber = shellDef->client->ps.saberEntityNum;
+		VectorCopy( shellSpot, saberHitLocation );
+		if ( defSaber > 0 && defSaber < ENTITYNUM_NONE && g_entities[defSaber].owner == shellDef
+			&& ent->client->ps.weaponstate == WEAPON_FIRING && baseDamage )
+		{//resolved below as a hit on their saber: the stop, the sparks and the bounce
+			saberHitFraction = 0.0f;
+			saberHitEntity = defSaber;
+			sabersCrossed = 0;
+		}
+		else
+		{
+			WP_SaberGuardStop( ent, shellDef, saberNum, bladeNum, WP_IsHeavyAttack( ent ), entPowerLevel );
+			if ( ent->client->ps.saberBlocked != BLOCKED_PARRY_BROKEN )
+			{
+				ent->client->ps.saberBlocked = BLOCKED_ATK_BOUNCE;
+			}
+		}
+	}
+	else if ( VectorCompare2( baseOld, baseNew ) && VectorCompare2( endOld, endNew ) )
 	{
 		hit_wall = WP_SaberDamageForTrace( ent->s.number, mp2, endNew, baseDamage*4, md2,
 			qfalse, entPowerLevel, ent->client->ps.saber[saberNum].type, qfalse,
@@ -7666,6 +8230,7 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 			{
 				VectorMA( curBase1, step, curMD1, bladePointOld );
 				VectorMA( curBase2, step, curMD2, bladePointNew );
+				s_bladePoint = Q_min( BLADE_POINTS - 2, 1 + (int)( step / 12.0f ) );//(the same spot on the blade in every chunk)
 				if ( WP_SaberDamageForTrace( ent->s.number, bladePointOld, bladePointNew, baseDamage, curMD2,
 					qfalse, entPowerLevel, ent->client->ps.saber[saberNum].type, qtrue,
 					saberNum, bladeNum ) )
@@ -7695,13 +8260,13 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 					*/
 					hit_saber = qtrue;
 				}
-				if (hit_wall)
+				if ( hit_wall && !WP_SaberRules() )
 				{
 					break;
 				}
 			}
-			if ( hit_wall || hit_saber )
-			{
+			if ( ( hit_wall && !WP_SaberRules() ) || hit_saber )
+			{//(saber rules: a wall or the floor doesn't stop the blade, so the rest of the swing still cuts)
 				break;
 			}
 			if ( curDirFrac >= 1.0f )
@@ -7725,6 +8290,7 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 		{//less dmg if the last interval was not stepsize
 			tipDmgMod = (stepsize-(step-aveLength))/stepsize;
 		}
+		s_bladePoint = BLADE_POINTS - 1;
 		//NOTE: since this is the tip, we do not extrapolate the extra 16
 		if ( WP_SaberDamageForTrace( ent->s.number, endOld, endNew, tipDmgMod*baseDamage, md2,
 			qfalse, entPowerLevel, ent->client->ps.saber[saberNum].type, qfalse,
@@ -7824,8 +8390,9 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 				{
 					entAttacking = qtrue;
 				}
-				else if ( entPowerLevel > FORCE_LEVEL_2 )
+				else if ( entPowerLevel > FORCE_LEVEL_2 && !WP_SaberRules() )
 				{//stronger styles count as attacking even if in a transition
+				 //(saber rules: no - a strong wind-up cut on its first frame and bounced off guards before the strike)
 					if ( PM_SaberInTransitionAny( ent->client->ps.saberMove ) )
 					{
 						entAttacking = qtrue;
@@ -7875,7 +8442,7 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 				{
 					hitOwnerAttacking = qtrue;
 				}
-				else if ( hitOwnerPowerLevel > FORCE_LEVEL_2 )
+				else if ( hitOwnerPowerLevel > FORCE_LEVEL_2 && !WP_SaberRules() )
 				{//stronger styles count as attacking even if in a transition
 					if ( PM_SaberInTransitionAny( hitOwner->client->ps.saberMove ) )
 					{
@@ -7971,6 +8538,13 @@ void WP_SaberDamageTrace( gentity_t *ent, int saberNum, int bladeNum )
 					ent->client->ps.saberEventFlags |= SEF_BLOCKED;
 					WP_SaberClearDamageForEntNum( ent, hitOwner->s.number, saberNum, bladeNum );
 					collisionResolved = qtrue;
+					//the swing stops on their blade: it used to carry on (a strong swing isn't deflected)
+					//and cut on the next frame - a head taken off "through his resting saber position"
+					if ( ent->client->ps.saberBlocked != BLOCKED_PARRY_BROKEN )
+					{
+						ent->client->ps.saberBounceMove = PM_SaberBounceForAttack( ent->client->ps.saberMove );
+						ent->client->ps.saberBlocked = BLOCKED_ATK_BOUNCE;
+					}
 					if ( g_debugBlock && g_debugBlock->integer && ( ent->s.number == 0 || hitOwner->s.number == 0 ) )
 					{
 						static int lastContactPrint = -1000;

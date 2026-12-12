@@ -454,6 +454,68 @@ void Cmd_God_f (gentity_t *ent)
 
 /*
 ==================
+Cmd_DebugLog_f (JKEnhanced)
+
+One switch for the combat and AI debug lines.
+  debuglog          toggle
+  debuglog on|off
+  debuglog <entnum> on, but the per-NPC AI lines (d_aiLog, d_nerveLog) follow only that NPC
+Also sets logfile 2: everything printed goes to qconsole.log as it happens (no condump needed).
+Leaves out the cvars that change behaviour (g_debugSaberLock, g_debugMelee) or print every frame.
+==================
+*/
+static void Cmd_DebugLog_f( void )
+{
+	static const char *flags[] = { "g_debugBlock", "g_debugDamage", "g_debugForce", "g_debugParry",
+		"d_saberCombat", "d_jediStall", "d_aiDebug" };
+	static const char *perNPC[] = { "d_aiLog", "d_nerveLog" };
+	const int numFlags = sizeof( flags ) / sizeof( flags[0] );
+	const int numPerNPC = sizeof( perNPC ) / sizeof( perNPC[0] );
+
+	const char *arg = gi.argc() > 1 ? gi.argv( 1 ) : "";
+	qboolean on;
+	const char *who = "-1";
+	if ( !Q_stricmp( arg, "on" ) )
+	{
+		on = qtrue;
+	}
+	else if ( !Q_stricmp( arg, "off" ) )
+	{
+		on = qfalse;
+	}
+	else if ( arg[0] && ( isdigit( (unsigned char)arg[0] ) || arg[0] == '-' ) )
+	{
+		on = qtrue;
+		who = arg;
+	}
+	else
+	{//toggle
+		on = (qboolean)!( gi.Cvar_VariableIntegerValue( "g_debugBlock" ) || gi.Cvar_VariableIntegerValue( "d_aiLog" ) );
+	}
+
+	for ( int i = 0; i < numFlags; i++ )
+	{
+		gi.cvar_set( flags[i], on ? "1" : "0" );
+	}
+	for ( int i = 0; i < numPerNPC; i++ )
+	{
+		gi.cvar_set( perNPC[i], on ? who : "0" );
+	}
+	gi.cvar_set( "logfile", on ? "2" : "0" );
+
+	if ( on )
+	{
+		gi.Printf( S_COLOR_GREEN "debuglog ON" S_COLOR_WHITE ": block, damage, Force, parry, saber combat, stalls, groups;"
+			" AI and nerve lines for %s. Writing qconsole.log.\n", !strcmp( who, "-1" ) ? "every NPC" : va( "entity %s", who ) );
+	}
+	else
+	{
+		gi.Printf( S_COLOR_YELLOW "debuglog OFF\n" );
+	}
+}
+
+/*
+==================
 Cmd_Undying_f
 
 Sets client to undead mode
@@ -1706,6 +1768,8 @@ void ClientCommand( int clientNum ) {
 		Cmd_God_f (ent);
 	else if (Q_stricmp (cmd, "undying") == 0)
 		Cmd_Undying_f (ent);
+	else if (Q_stricmp (cmd, "debuglog") == 0)
+		Cmd_DebugLog_f ();
 	else if (Q_stricmp (cmd, "story") == 0)
 		Cmd_Story_f (ent);
 	else if (Q_stricmp (cmd, "forcesandbox") == 0)

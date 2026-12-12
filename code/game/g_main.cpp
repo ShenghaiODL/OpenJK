@@ -218,11 +218,16 @@ cvar_t	*g_saberOpenLong;
 cvar_t	*g_saberGuardRegenPause;
 cvar_t	*g_saberHeavyStopCost;
 cvar_t	*g_saberCutDepth;
+cvar_t	*g_saberGuardReach;
+cvar_t	*g_saberTradeClash;
 cvar_t	*g_saberHeavyWindup;
 cvar_t	*g_saberLockTapCost;
 cvar_t	*g_saberHitStop;
 cvar_t	*g_saberCamKick;
 cvar_t	*g_saberTransitionCap;
+cvar_t	*g_saberWindupMin;
+cvar_t	*g_saberWindupCap;
+cvar_t	*g_debugBlade;
 cvar_t	*g_saboteurCloakV2;
 cvar_t	*g_bossGuardStages;
 cvar_t	*g_bossBarAll;
@@ -814,12 +819,17 @@ void G_InitCvars( void ) {
 	g_saberOpenLong = gi.cvar( "g_saberOpenLong", "1500", 0 );//ms Open when a guard runs out of Force
 	g_saberGuardRegenPause = gi.cvar( "g_saberGuardRegenPause", "1000", 0 );//ms Force regen pauses after a guard stops a saber swing (holding guard never pauses it)
 	g_saberHeavyStopCost = gi.cvar( "g_saberHeavyStopCost", "50", 0 );//Force a guard pays to stop a heavy attack or kata (normal swings: stopCost per style in ext_data/saberanims.cfg)
-	g_saberCutDepth = gi.cvar( "g_saberCutDepth", "10", 0 );//saber rules: how far the blade has to travel inside a saber fighter (units, added up over the swing) before a graze becomes a solid cut; half that on a limb. g_debugDamage 1 prints each cut's depth
+	g_saberCutDepth = gi.cvar( "g_saberCutDepth", "7", 0 );//saber rules: how far the blade has to travel inside a saber fighter (units, added up over the swing) before a graze becomes a solid cut; 5 at most on a limb or someone down. g_debugDamage 1 prints each cut's depth
+	g_saberTradeClash = gi.cvar( "g_saberTradeClash", "10", 0 );//saber rules: two strikes whose blades come within this many units clash (both bounce) instead of one cutting. 0 = off
+	g_saberGuardReach = gi.cvar( "g_saberGuardReach", "14", 0 );//saber rules: how far out from the body a raised guard stops a strike (units). 0 = the old way: stopped when the blade reaches the body
 	g_saberHeavyWindup = gi.cvar( "g_saberHeavyWindup", "700", 0 );//saber rules: ms a telegraphed heavy attack's wind-up lasts at least (played at full speed, then held at full draw)
 	g_saberLockTapCost = gi.cvar( "g_saberLockTapCost", "3", 0 );//saber rules: Force each push in a saber lock costs; out of Force loses the lock
 	g_saberHitStop = gi.cvar( "g_saberHitStop", "60", CVAR_ARCHIVE );//saber rules: ms both fighters freeze when a cut lands (0 = off)
 	g_saberCamKick = gi.cvar( "g_saberCamKick", "1", CVAR_ARCHIVE );//saber rules: scale on the camera shake for guard collapses, perfect parries and cuts the player gives or takes (0 = off)
 	g_saberTransitionCap = gi.cvar( "g_saberTransitionCap", "400", 0 );//saber rules: ms a transition between two swings may last; a longer one (the behind-the-back spins run 650-700) is played faster to fit. 0 = stock speed
+	g_saberWindupMin = gi.cvar( "g_saberWindupMin", "300", 0 );//saber rules: ms any swing's wind-up lasts at least, in every style
+	g_saberWindupCap = gi.cvar( "g_saberWindupCap", "500", 0 );//saber rules: ms a wind-up may last; a longer one (Strong) is played faster to fit. Not telegraphed heavies. 0 = stock speed
+	g_debugBlade = gi.cvar( "g_debugBlade", "0", 0 );//1 = draw the blade each frame of a strike for 4 s: blue yours, yellow theirs, green stopped by a guard, red the part of its path inside a body
 	g_saboteurCloakV2 = gi.cvar( "g_saboteurCloakV2", "1", 0 );//1 = saboteur hit-and-fade cycle (AI_Stormtrooper.cpp), 2 = plus debug lines, 0 = stock 12 s cloak
 	g_blockReleaseGrace = gi.cvar( "g_blockReleaseGrace", "350", CVAR_ARCHIVE );//ms block stays up after releasing it; a hit in that time while starting an attack cancels the attack into a parry (0 = off)
 	g_perfectRiposteTime = gi.cvar( "g_perfectRiposteTime", "600", CVAR_ARCHIVE );//ms after a perfect parry: the next swing comes out at once and is a riposte

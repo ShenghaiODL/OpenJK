@@ -30,6 +30,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 extern void CG_DrawAlert( vec3_t origin, float rating );
 extern void G_AddVoiceEvent( gentity_t *self, int event, int speakDebounceTime );
 #include "AI_Brain.h"
+#include "AI_Engage.h"
 extern void ST_ClassFireModule( qboolean enemyLOS, qboolean enemyInFOV, qboolean *enemyCS, qboolean *shoot, float enemyDistSq );
 extern qboolean ST_ClassFaceEnemy( qboolean enemyLOS, qboolean shoot, float enemyDistSq );
 extern void ST_ClassAfterShot( void );
@@ -481,6 +482,10 @@ NPC_ST_Pain
 
 void NPC_ST_Pain( gentity_t *self, gentity_t *inflictor, gentity_t *other, const vec3_t point, int damage, int mod,int hitLoc )
 {
+	if ( damage <= 0 && mod == MOD_SABER && self->health > 0 && AI_EngageButting( self ) )
+	{//a blade that only brushed them doesn't stop the rifle butt; a cut does
+		return;
+	}
 	TIMER_Set( self, "underFire", 5000 );
 
 	TIMER_Set( self, "duck", -1 );
@@ -509,6 +514,7 @@ static void ST_HoldPosition( void )
 	if ( NPCInfo->squadState == SQUAD_RETREAT )
 	{
 		TIMER_Set( NPC, "flee", -level.time );
+		TIMER_Set( NPC, "retreatFail", 3000 );//couldn't get there: not the same run again at once
 	}
 	NPC_FreeCombatPoint( NPCInfo->combatPoint, qtrue );
 	//NPCInfo->combatPoint = -1;//???
@@ -569,6 +575,10 @@ static qboolean ST_Move( void )
 	NPCInfo->combatMove = qtrue;//always doMove straight toward our goal
 
 	qboolean	moved = NPC_MoveToGoal( qtrue );
+	if ( !moved && AI_Brain_RetreatReroute( NPC ) )
+	{//no way to that spot: run the clearest way instead
+		moved = NPC_MoveToGoal( qtrue );
+	}
 	if (moved==qfalse)
 	{
 		ST_HoldPosition();
@@ -1488,6 +1498,10 @@ static void ST_CheckMoveState( void )
 		{//either hit our navgoal or our navgoal was not a crucial (scripted) one (maybe a combat point) and we're scouting and found our enemy
 			int	newSquadState = SQUAD_STAND_AND_SHOOT;
 			//we got where we wanted to go, set timers based on why we were running
+			if ( NPCInfo->squadState == SQUAD_RETREAT || NPCInfo->aiAction == AA_RETREAT )
+			{
+				AI_Brain_RetreatArrived( NPC );
+			}
 			switch ( NPCInfo->squadState )
 			{
 			case SQUAD_RETREAT://was running away
@@ -1849,6 +1863,10 @@ qboolean ST_FindGeoCover( vec3_t outPos )
 		// Score: prefer positions far from the enemy and reasonably close to us.
 		float distFromEnemy = Distance( candidate, NPC->enemy->currentOrigin );
 		float distToUs      = Distance( NPC->currentOrigin, candidate );
+		if ( distToUs < 64.0f )
+		{//that's where we already are
+			continue;
+		}
 		float score         = distFromEnemy - distToUs * 0.5f;
 		if ( score > bestScore )
 		{
@@ -2330,9 +2348,17 @@ void NPC_BSST_Attack( void )
 	AI_Brain_ProfileFor( NPC );
 	ST_ClassFireModule( enemyLOS, enemyInFOV, &enemyCS, &shoot, enemyDist );
 
+	// Someone with a lit saber in reach: back away firing, run, or use the rifle butt (AI_Engage.cpp).
+	// Anything but GR_NONE / GR_RUN owns this think's movement, so the brain sits it out.
+	const int reach = AI_EngageGunnerReach( NPC, enemyLOS, enemyCS, enemyDist );
+	const qboolean reachOwns = (qboolean)( reach != GR_NONE && reach != GR_RUN );
+
 	// What to do about all that: the brain scores its options and sets goals / timers;
 	// everything below executes whatever it picked.
-	AI_Brain_Think( NPC, enemyLOS, enemyCS, enemyInFOV, hitAlly, enemyDist );
+	if ( !reachOwns )
+	{
+		AI_Brain_Think( NPC, enemyLOS, enemyCS, enemyInFOV, hitAlly, enemyDist );
+	}
 
 	// Cornered: no cover available — hold position and fight aggressively.
 	if ( !TIMER_Done( NPC, "cornered" ) )
@@ -2380,6 +2406,15 @@ void NPC_BSST_Attack( void )
 		}
 	}
 
+	if ( reachOwns )
+	{//face them; a rifle butt keeps the direction it was started in
+		faceEnemy = (qboolean)( reach != GR_BUTT );
+		if ( reach == GR_BUTT || reach == GR_WINDUP )
+		{
+			shoot = qfalse;
+		}
+	}
+
 	if ( faceEnemy )
 	{//face the enemy (snipers aim their own way)
 		if ( !ST_ClassFaceEnemy( enemyLOS, shoot, enemyDist ) )
@@ -2405,7 +2440,7 @@ void NPC_BSST_Attack( void )
 		doMove = qfalse;
 	}
 
-	if ( !ucmd.rightmove )
+	if ( !ucmd.rightmove && !reachOwns )
 	{//only if not already strafing for some strange reason...?
 		//NOTE: these are never set here, but can be set in AI_Jedi.cpp for those NPCs who are sort of Stormtrooper/Jedi hybrids
 		//NOTE: this stomps navigation movement entirely!
@@ -2484,6 +2519,11 @@ void NPC_BSST_Attack( void )
 	if ( NPC->client->ps.legsAnim == BOTH_GUARD_LOOKAROUND1 )
 	{//don't doMove when doing silly look around thing
 		doMove = qfalse;
+	}
+	if ( reachOwns )
+	{//no goal to walk to: AI_EngageGunnerStep does the backing away
+		doMove = qfalse;
+		AI_EngageGunnerStep( NPC, reach );
 	}
 	if ( doMove )
 	{//doMove toward goal
@@ -2592,7 +2632,12 @@ void NPC_BSST_Attack( void )
 		shoot = qfalse;
 	}
 
-	if ( NPC->enemy && NPC->enemy->enemy )
+	extern qboolean WP_SaberRules( void );
+	if ( WP_SaberRules() )
+	{//JKEnhanced stage 6: hold fire while blades cross on the target, fire in the gaps between exchanges
+		AI_EngageGunnerFire( NPC, &shoot );
+	}
+	else if ( NPC->enemy && NPC->enemy->enemy )
 	{
 		if ( NPC->enemy->s.weapon == WP_SABER && NPC->enemy->enemy->s.weapon == WP_SABER )
 		{//don't shoot at an enemy jedi who is fighting another jedi, for fear of injuring one or causing rogue blaster deflections (a la Obi Wan/Vader duel at end of ANH)

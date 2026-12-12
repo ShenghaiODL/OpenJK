@@ -164,6 +164,58 @@ static void G_ReflectAimDir( gentity_t *owner, const gentity_t *missile, vec3_t 
 	}
 }
 
+//saber rules: a bolt fired from so close that it starts against (or inside) the guarding body, so where
+//the bolt is says nothing about where it came from
+static qboolean G_MissilePointBlank( const gentity_t *missile, const gentity_t *guard )
+{
+	return (qboolean)( WP_SaberRules() && guard && guard->client && missile->owner && missile->owner->client
+		&& missile->owner != guard && !missile->splashDamage
+		&& DistanceSquared( missile->owner->currentOrigin, guard->currentOrigin ) < 128*128 );
+}
+
+//is the bolt coming from the front, where a saber can meet it? Point blank, go by the shooter
+static qboolean G_MissileInFront( gentity_t *missile, gentity_t *guard )
+{
+	return InFront( G_MissilePointBlank( missile, guard ) ? missile->owner->currentOrigin : missile->currentOrigin,
+		guard->currentOrigin, guard->client->ps.viewangles, SABER_REFLECT_MISSILE_CONE );
+}
+
+//point blank: the bolt leaves from the blade. It used to leave from wherever it touched, often inside the
+//shooter, and then hit them whichever way it was sent
+static void G_MissileToBlade( gentity_t *missile, gentity_t *guard )
+{
+	extern qboolean G_FindClosestPointOnLineSegment( const vec3_t start, const vec3_t end, const vec3_t from, vec3_t result );
+	if ( !G_MissilePointBlank( missile, guard ) )
+	{
+		return;
+	}
+	const bladeInfo_t &blade = guard->client->ps.saber[0].blade[0];
+	if ( guard->client->ps.saberInFlight || blade.length <= 0.0f )
+	{
+		return;
+	}
+	vec3_t	tip, spot, chest;
+	trace_t	tr;
+	VectorMA( blade.muzzlePoint, blade.length, blade.muzzleDir, tip );
+	G_FindClosestPointOnLineSegment( blade.muzzlePoint, tip, missile->currentOrigin, spot );
+	VectorCopy( guard->currentOrigin, chest );
+	chest[2] += 16.0f;
+	//not inside a wall or anyone's body
+	gi.trace( &tr, chest, vec3_origin, vec3_origin, spot, guard->s.number, MASK_SOLID|CONTENTS_BODY, (EG2_Collision)0, 0 );
+	if ( tr.startsolid )
+	{
+		VectorCopy( chest, spot );
+	}
+	else if ( tr.fraction < 1.0f )
+	{
+		vec3_t	dir;
+		VectorSubtract( spot, chest, dir );
+		const float len = VectorNormalize( dir );
+		VectorMA( chest, Q_max( 0.0f, tr.fraction * len - 2.0f ), dir, spot );
+	}
+	VectorCopy( spot, missile->currentOrigin );
+}
+
 extern gentity_t *Jedi_FindEnemyInCone( gentity_t *self, gentity_t *fallback, float minDot );
 void G_ReflectMissile( gentity_t *ent, gentity_t *missile, vec3_t forward, qboolean perfect = qfalse )
 {
@@ -180,6 +232,23 @@ void G_ReflectMissile( gentity_t *ent, gentity_t *missile, vec3_t forward, qbool
 
 	//save the original speed
 	speed = VectorNormalize( missile->s.pos.trDelta );
+
+	//saber rules, your saber in hand: only a perfect parry can send a bolt where you aim, and how often
+	//depends on Saber Defense. Every other bolt glances off wide.
+	const qboolean yourBlade = (qboolean)( WP_SaberRules() && ent != owner && owner->client && owner->s.number == 0
+		&& !owner->client->ps.saberInFlight );
+	if ( yourBlade && perfect )
+	{
+		static const int returnPct[4] = { 0, 33, 66, 75 };
+		const int pct = returnPct[(int)Com_Clamp( 0, 3, owner->client->ps.forcePowerLevel[FP_SABER_DEFENSE] )];
+		perfect = (qboolean)( Q_irand( 0, 99 ) < pct );
+		extern cvar_t *g_debugBlock;
+		if ( g_debugBlock && g_debugBlock->integer )
+		{
+			gi.Printf( "[%d] deflect: perfect, %s (%d%% chance to return)\n", level.time,
+				perfect ? "sent where you aim" : "glances off", pct );
+		}
+	}
 
 	if ( perfect && owner && owner->client )
 	{//timed perfect parry: dead-accurate along the crosshair, no roll
@@ -207,6 +276,37 @@ void G_ReflectMissile( gentity_t *ent, gentity_t *missile, vec3_t forward, qbool
 		for ( i = 0; i < 3; i++ )
 		{
 			bounce_dir[i] += Q_flrand( -0.03f, 0.03f );
+		}
+		VectorNormalize( bounce_dir );
+		reflected = qtrue;
+	}
+	else if ( yourBlade )
+	{//glances off to one side, never back at the shooter
+		vec3_t	angles;
+		if ( missile->owner && missile->owner->client && missile->owner != owner )
+		{
+			VectorSubtract( missile->owner->currentOrigin, owner->currentOrigin, bounce_dir );
+		}
+		else
+		{
+			VectorScale( missile->s.pos.trDelta, -1.0f, bounce_dir );
+		}
+		vectoangles( bounce_dir, angles );
+		angles[YAW] += Q_flrand( 45.0f, 100.0f ) * ( Q_irand( 0, 1 ) ? 1.0f : -1.0f );
+		angles[PITCH] = Q_flrand( -45.0f, 10.0f );//(mostly upwards)
+		angles[ROLL] = 0;
+		AngleVectors( angles, bounce_dir, NULL, NULL );
+		reflected = qtrue;
+	}
+	else if ( ent != owner && !owner->client->ps.saberInFlight && G_MissilePointBlank( missile, owner ) )
+	{//point blank: always off the blade toward the crosshair, less tidily with less Saber Defense. (The rolls
+	 //below could send it sideways, or back through the guarding body, into a shooter who isn't aimed at)
+		static const float spreads[4] = { 0.5f, 0.4f, 0.25f, 0.15f };
+		const float spread = spreads[(int)Com_Clamp( 0, 3, owner->client->ps.forcePowerLevel[FP_SABER_DEFENSE] )];
+		G_ReflectAimDir( owner, missile, bounce_dir );
+		for ( i = 0; i < 3; i++ )
+		{
+			bounce_dir[i] += Q_flrand( -spread, spread );
 		}
 		VectorNormalize( bounce_dir );
 		reflected = qtrue;
@@ -689,6 +789,37 @@ static void G_MissileAddAlerts( gentity_t *ent )
 	}
 }
 
+//g_debugBlock: the player was holding block and a bolt got through anyway - say why
+static void G_MissileNotBlocked( const gentity_t *ent, gentity_t *who, const char *why )
+{
+	extern cvar_t *g_debugBlock;
+	if ( !g_debugBlock || !g_debugBlock->integer || !who || !who->client || who->s.number >= MAX_CLIENTS
+		|| who->client->ps.weapon != WP_SABER || !( who->client->usercmd.buttons & BUTTON_SABERBLOCK ) )
+	{
+		return;
+	}
+	vec3_t	dir, fwd;
+	const vec3_t yaw = { 0, who->client->ps.viewangles[YAW], 0 };
+	AngleVectors( yaw, fwd, NULL, NULL );
+	VectorSubtract( ent->currentOrigin, who->currentOrigin, dir );
+	dir[2] = 0;
+	VectorNormalize( dir );
+	const float boltAng = RAD2DEG( acos( Com_Clamp( -1.0f, 1.0f, DotProduct( fwd, dir ) ) ) );
+	float shooterAng = 0.0f;
+	if ( ent->owner )
+	{
+		VectorSubtract( ent->owner->currentOrigin, who->currentOrigin, dir );
+		dir[2] = 0;
+		VectorNormalize( dir );
+		shooterAng = RAD2DEG( acos( Com_Clamp( -1.0f, 1.0f, DotProduct( fwd, dir ) ) ) );
+	}
+	gi.Printf( "[%d] BOLT THROUGH your guard: %s (bolt at %.0f deg, shooter at %.0f deg, %.0f away, block %s, Force %d, move %s)\n", level.time, why,
+		boltAng, shooterAng,
+		ent->owner ? Distance( ent->owner->currentOrigin, who->currentOrigin ) : 0.0f,
+		who->client->ps.saberBlockingTime > level.time ? "up" : "not up", who->client->ps.forcePower,
+		who->client->ps.saberMove >= 0 && who->client->ps.saberMove < LS_MOVE_MAX ? saberMoveData[who->client->ps.saberMove].name : "?" );
+}
+
 //------------------------------------------------------
 void G_MissileImpact( gentity_t *ent, trace_t *trace, int hitLoc=HL_NONE )
 {
@@ -870,6 +1001,19 @@ extern void WP_PerfectParrySuccess( gentity_t *self, vec3_t impactPoint, vec3_t 
 extern int WP_SaberBlockForceCost( gentity_t *self, qboolean missileBlock );
 extern int WP_SaberPerfectParryRefund( gentity_t *self, qboolean missileBlock );
 extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int overrideAmt );
+extern qboolean WP_SaberGuardUp( gentity_t *ent );
+	if ( other->client && other->health > 0 && G_MissilePointBlank( ent, other )
+		&& other->client->ps.saberEntityNum > 0 && other->client->ps.saberEntityNum < ENTITYNUM_WORLD
+		&& !other->client->ps.saberInFlight
+		&& WP_SaberGuardUp( other ) )
+	{//point blank, the shot can start inside the blade's box and reach the body first: a raised guard
+	 //still meets it (the facing check below still applies)
+		gentity_t *blade = &g_entities[other->client->ps.saberEntityNum];
+		if ( blade->inuse && blade->owner == other && (blade->contents&CONTENTS_LIGHTSABER) )
+		{
+			other = blade;
+		}
+	}
 	// check for hitting a lightsaber
 	if ( other->contents & CONTENTS_LIGHTSABER )
 	{
@@ -886,7 +1030,7 @@ extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int o
 		{
 			//FIXME: take other's owner's FP_SABER_DEFENSE into account here somehow?
 			if (  !other->owner || !other->owner->client || other->owner->client->ps.saberInFlight
-				|| (InFront( ent->currentOrigin, other->owner->currentOrigin, other->owner->client->ps.viewangles, SABER_REFLECT_MISSILE_CONE ) &&
+				|| (G_MissileInFront( ent, other->owner ) &&
 				!WP_DoingMoronicForcedAnimationForForcePowers(other)) )//other->owner->s.number != 0 ||
 			{//Jedi cannot block shots from behind!
 				// Player with no force power cannot deflect missiles (unless perfectly timed — perfect parries are free)
@@ -901,6 +1045,7 @@ extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int o
 						other->owner->client->ps.forcePowerDebounce[FP_SABER_DEFENSE] = level.time + 1000;
 					}
 					// Redirect impact to the player — saber entity has no takedamage so bolt would vanish otherwise
+					G_MissileNotBlocked( ent, other->owner, "no Force" );
 					G_MissileImpacted( ent, other->owner, trace->endpos, trace->plane.normal, hitLoc );
 					return;
 				}
@@ -909,6 +1054,7 @@ extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int o
 					&& !g_saberAutoBlocking->integer
 					&& other->owner->client->ps.saberBlockingTime <= level.time )
 				{
+					G_MissileNotBlocked( ent, other->owner, "the block wasn't up" );
 					G_MissileImpacted( ent, other->owner, trace->endpos, trace->plane.normal, hitLoc );
 					return;
 				}
@@ -922,10 +1068,17 @@ extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int o
 				else if ( other->owner && WP_InPerfectParryWindowVs( other->owner, ent->owner, qtrue ) )
 				{//timed perfect parry: guaranteed reflect, dead-accurate, with distinct feedback --
 				//stays free, and refunds half of what a sloppy deflect would have cost
+					vec3_t met;
+					VectorCopy( trace->endpos, met );
+					if ( G_MissilePointBlank( ent, other->owner ) )
+					{
+						G_MissileToBlade( ent, other->owner );
+						VectorCopy( ent->currentOrigin, met );
+					}
 					G_ReflectMissile( other, ent, trace->plane.normal, qtrue );
 					other->owner->client->ps.saberEventFlags |= SEF_DEFLECTED;
-					WP_PerfectParrySuccess( other->owner, trace->endpos, trace->plane.normal );
-					G_MissileReflectEffect( ent, trace->endpos, trace->plane.normal );
+					WP_PerfectParrySuccess( other->owner, met, trace->plane.normal );
+					G_MissileReflectEffect( ent, met, trace->plane.normal );
 					if ( other->owner->client && !other->owner->s.number && !g_saberAutoBlocking->integer )
 					{
 						int refund = WP_SaberPerfectParryRefund( other->owner, qtrue );
@@ -949,6 +1102,13 @@ extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int o
 					if ( reflectChance && (other->owner->client->ps.forcePowersActive&(1<<FP_SPEED)) )
 					{
 						reflectChance += other->owner->client->ps.forcePowerLevel[FP_SPEED]*10;
+					}
+					vec3_t met;
+					VectorCopy( trace->endpos, met );
+					if ( G_MissilePointBlank( ent, other->owner ) )
+					{
+						G_MissileToBlade( ent, other->owner );
+						VectorCopy( ent->currentOrigin, met );
 					}
 					VectorSubtract( ent->currentOrigin, other->currentOrigin, diff );
 					VectorNormalize( diff );
@@ -978,7 +1138,7 @@ extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int o
 							other->owner->client->ps.forcePowerRegenDebounceTime = level.time + 1500;
 						}
 					}
-					G_MissileReflectEffect( ent, trace->endpos, trace->plane.normal );
+					G_MissileReflectEffect( ent, met, trace->plane.normal );
 					return;
 					}
 			}
@@ -993,10 +1153,12 @@ extern void WP_ForcePowerDrain( gentity_t *self, forcePowers_t forcePower, int o
 	// Redirect to the player — saber entity has no takedamage so damage would be silently dropped.
 	if ( (other->contents & CONTENTS_LIGHTSABER) && other->owner && other->owner->client && !other->owner->s.number )
 	{
+		G_MissileNotBlocked( ent, other->owner, "from behind, or this bolt can't be deflected" );
 		G_MissileImpacted( ent, other->owner, trace->endpos, trace->plane.normal, hitLoc );
 	}
 	else
 	{
+		G_MissileNotBlocked( ent, other, "it reached the body, not the blade" );
 		G_MissileImpacted( ent, other, trace->endpos, trace->plane.normal, hitLoc );
 	}
 }
@@ -1522,10 +1684,17 @@ void G_RunMissile( gentity_t *ent )
 					const qboolean playerHasFP =
 						((!other->owner->s.number && other->owner->client->ps.forcePower > 0) ? qtrue : qfalse);
 					if ( (!playerHasFP && Q_irand( 0, (other->owner->client->ps.forcePowerLevel[FP_SABER_DEFENSE]*other->owner->client->ps.forcePowerLevel[FP_SABER_DEFENSE]) ) == 0)
-						|| !InFront( ent->currentOrigin, other->owner->currentOrigin, other->owner->client->ps.viewangles, SABER_REFLECT_MISSILE_CONE ) )
+						|| !G_MissileInFront( ent, other->owner ) )
 					{//Jedi cannot block shots from behind!
-						//re-trace from here, ignoring the lightsaber
-						gi.trace( &tr, tr.endpos, ent->mins, ent->maxs, origin, tr.entityNum, ent->clipmask, G2_RETURNONHIT, 10 );
+						//re-trace from here, ignoring the lightsaber. (Only one entity can be passed to the trace, and
+						//it has to be the shooter: point blank, their own bolt used to hit them instead)
+						vec3_t	from;
+						VectorCopy( tr.endpos, from );
+						const int bladeContents = other->contents;
+						other->contents = 0;
+						gi.trace( &tr, from, ent->mins, ent->maxs, origin,
+							ent->owner ? ent->owner->s.number : ent->s.number, ent->clipmask, G2_RETURNONHIT, 10 );
+						other->contents = bladeContents;
 					}
 				}
 			}

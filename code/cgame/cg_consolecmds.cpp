@@ -400,6 +400,7 @@ static const char *gcmds[] = {
 	"story",			// JKEnhanced cheat: show / set tier_storyinfo and tiers_complete
 	"forcesandbox",		// JKEnhanced cheat (4A audit): all Force powers + a ring of test targets + g_debugForce
 	"forcetally",		// JKEnhanced (4A audit): Force casts per NPC ("forcetally reset")
+	"debuglog",			// JKEnhanced: all combat/AI debug lines on or off, plus qconsole.log
 	"give",
 	"gloat",
 	"god",

@@ -1754,8 +1754,8 @@ qboolean NPC_FindFleeSpot( const vec3_t dangerPosIn, vec3_t outPos )
 			}
 		}
 	}
-	if ( best != WAYPOINT_NONE )
-	{
+	if ( best != WAYPOINT_NONE && DistanceSquared( NAV::GetNodePosition( best ), NPC->currentOrigin ) >= 96.0f*96.0f )
+	{//(a node we're already standing at is no escape)
 		VectorCopy( NAV::GetNodePosition( best ), outPos );
 		return qtrue;
 	}
@@ -2069,7 +2069,8 @@ qboolean NPC_BSFlee( void )
 	return qfalse;
 }
 
-//returns qfalse when it couldn't start a flee at all (a scripted move pending, or SCF_DONT_FLEE), so
+//returns qfalse when it couldn't start a flee at all (a scripted move pending, SCF_DONT_FLEE, or armed with
+//nowhere to run), so
 //callers can do something else rather than leaving the NPC frozen. A flee script counts as fleeing.
 qboolean NPC_StartFlee( gentity_t *enemy, vec3_t dangerPoint, int dangerLevel, int fleeTimeMin, int fleeTimeMax )
 {
@@ -2163,6 +2164,10 @@ qboolean NPC_StartFlee( gentity_t *enemy, vec3_t dangerPoint, int dangerLevel, i
 			if ( debugNPCAI->integer )
 			{
 				gi.Printf( "%s: fleeing but nowhere to run\n", NPC->NPC_type );
+			}
+			if ( NPC->s.weapon != WP_NONE && NPC->s.weapon != WP_MELEE && NPC->s.weapon != WP_TUSKEN_STAFF )
+			{//still armed: "fleeing" on the spot is just standing there. Let the caller fight or hold
+				return qfalse;
 			}
 			NPC_SetMoveGoal( NPC, NPC->currentOrigin, 0/*goalRadius*/, qtrue, cp );
 		}

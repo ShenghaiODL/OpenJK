@@ -238,6 +238,7 @@ typedef struct saberStyleSheet_s
 extern qboolean WP_SaberRules( void );
 extern void WP_LoadSaberStyleSheet( void );						// ext_data/saberanims.cfg
 extern const saberStyleSheet_t *WP_SaberStyleSheet( int saberAnimLevel );
+extern int WP_SaberWindup( int saberAnimLevel );				// ms an ordinary wind-up lasts at least in this style
 extern qboolean WP_SaberGuardUp( gentity_t *ent );				// Guard raised and able to stop a swing
 extern int WP_SaberOpenTime( gentity_t *ent );					// ms of Open (off balance) left, 0 = not Open
 extern void WP_SaberSetOpen( gentity_t *ent, int ms );

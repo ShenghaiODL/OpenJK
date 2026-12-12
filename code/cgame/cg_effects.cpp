@@ -630,6 +630,10 @@ void CG_TestLine( vec3_t start, vec3_t end, int time, unsigned int color, int ra
 	re->reType = RT_LINE;
 	re->radius = 0.5*radius;
 	re->customShader = cgs.media.whiteShader; //trap_R_RegisterShaderNoMip("textures/colombia/canvas_doublesided");
+	if ( color & 0x01000000 )
+	{//(the alpha byte isn't used) draw it through whatever is in front
+		re->renderfx |= RF_DEPTHHACK;
+	}
 
 	re->shaderTexCoord[0] = re->shaderTexCoord[1] = 1.0f;
 

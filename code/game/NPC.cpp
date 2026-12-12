@@ -2480,6 +2480,11 @@ void NPC_Think ( gentity_t *self)//, int msec )
 		return;
 	}
 
+	if ( NPCInfo->nextBStateThink > level.time )
+	{//JKEnhanced saber rules: between thinks, a saber NPC still raises its guard on time
+		extern void Jedi_GuardReactFrame( void );
+		Jedi_GuardReactFrame();
+	}
 	if ( NPCInfo->nextBStateThink <= level.time )
 	{
 #if	AI_TIMERS

@@ -2021,6 +2021,7 @@ qboolean NPC_ParseParms( const char *NPCName, gentity_t *NPC )
 	stats->nerve		= 0;//not set: rank default (AI_NerveInit)
 	stats->blockSkill	= 0;//not set: rank default
 	stats->forceUse		= 0;//not set: class default (AI_JediForceUse)
+	stats->patience		= 0;//not set: class default (AI_JediPatience)
 		stats->earshot		= 1024;
 		stats->evasion		= 3;
 		stats->hfov			= 90;
@@ -2974,6 +2975,24 @@ qboolean NPC_ParseParms( const char *NPCName, gentity_t *NPC )
 					if ( NPC->NPC )
 					{
 						stats->forceUse = n;
+					}
+					continue;
+				}
+
+				// patience: 1-5 how long a saber user waits in reach for you to commit before attacking
+				// (1 = attacks first, 5 = waits); class default if missing
+				if ( !Q_stricmp( token, "patience" ) ) {
+					if ( COM_ParseInt( &p, &n ) ) {
+						SkipRestOfLine( &p );
+						continue;
+					}
+					if ( n < 1 || n > 5 ) {
+						gi.Printf( "bad %s in NPC '%s'\n", token, NPCName );
+						continue;
+					}
+					if ( NPC->NPC )
+					{
+						stats->patience = n;
 					}
 					continue;
 				}

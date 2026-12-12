@@ -2269,6 +2269,10 @@ saberMoveName_t PM_CheckStabDown( void )
 		&& !PM_InGetUpNoRoll( &pm->gent->enemy->client->ps )//not getting up yet
 		&& enemyZDiff <= 20 )
 	{//guy is on the ground below me, do a top-down attack
+		if ( WP_SaberRules() && pm->gent->enemy->client->ps.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_0 )
+		{//JKEnhanced: they can spring up out of it, and the stab locks us in place for 1.75 s. A normal swing instead
+			return LS_NONE;
+		}
 		if ( pm->gent->enemy->s.number >= MAX_CLIENTS
 			|| !G_ControlledByPlayer( pm->gent->enemy ) )
 		{//don't get up while I'm doing this
@@ -4545,12 +4549,14 @@ void PM_SaberStartTransAnim( int saberAnimLevel, int anim, float *animSpeed, gen
 		}
 	}
 
-	if ( ( anim >= BOTH_T1_BR__R &&
+	//(saber rules: transitions run at their own speed. Stock played Fast and Tavion 1.5x and Strong 0.75x,
+	//on top of g_saberTransitionCap, so Fast chained far quicker than anything else)
+	if ( !WP_SaberRules() && ( ( anim >= BOTH_T1_BR__R &&
 		anim <= BOTH_T1_BL_TL ) ||
 		( anim >= BOTH_T3_BR__R &&
 		anim <= BOTH_T3_BL_TL ) ||
 		( anim >= BOTH_T5_BR__R &&
-		anim <= BOTH_T5_BL_TL ) )
+		anim <= BOTH_T5_BL_TL ) ) )
 	{
 		if ( saberAnimLevel == FORCE_LEVEL_1 || saberAnimLevel == FORCE_LEVEL_5 )
 		{//FIXME: should not be necc for FORCE_LEVEL_1's

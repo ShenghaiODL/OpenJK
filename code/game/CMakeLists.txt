@@ -49,6 +49,8 @@ set(SPGameGameFiles
 	"${SPDir}/game/AI_FireModules.cpp"
 	"${SPDir}/game/AI_JediBrain.cpp"
 	"${SPDir}/game/AI_JediBrain.h"
+	"${SPDir}/game/AI_Engage.cpp"
+	"${SPDir}/game/AI_Engage.h"
 	"${SPDir}/game/AI_HazardTrooper.cpp"
 	"${SPDir}/game/AI_Howler.cpp"
 	"${SPDir}/game/AI_ImperialProbe.cpp"

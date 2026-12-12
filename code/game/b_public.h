@@ -161,6 +161,7 @@ public:
 	int		nerve;				// 0-100 from the .npc "nerve" key; 0 = not set, use the rank default
 	int		blockSkill;			// 1-5 from the .npc "blockSkill" key (saber users); 0 = not set, use the rank default
 	int		forceUse;			// 1-5 from the .npc "forceUse" key (saber users): 1 = blade first, 5 = Force first; 0 = not set, class default
+	int		patience;			// 1-5 from the .npc "patience" key (saber users): 1 = attacks first, 5 = waits for you; 0 = not set, class default
 
 
 	void sg_export(
@@ -188,6 +189,7 @@ public:
 		saved_game.write<int32_t>(nerve);
 		saved_game.write<int32_t>(blockSkill);
 		saved_game.write<int32_t>(forceUse);
+		saved_game.write<int32_t>(patience);
 	}
 
 	void sg_import(
@@ -215,6 +217,7 @@ public:
 		saved_game.read<int32_t>(nerve);
 		saved_game.read<int32_t>(blockSkill);
 		saved_game.read<int32_t>(forceUse);
+		saved_game.read<int32_t>(patience);
 	}
 }; // gNPCstats_t
 

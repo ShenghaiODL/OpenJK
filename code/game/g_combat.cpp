@@ -5183,7 +5183,17 @@ void PlayerPain( gentity_t *self, gentity_t *inflictor, gentity_t *other, const 
 							G_StartMatrixEffect( self );
 						}
 					}
-					if ( (parts == SETANIM_BOTH && damage > 30) || (self->painDebounceTime>level.time&&damage>10))
+					if ( WP_SaberRules() && self->s.weapon == WP_SABER )
+					{//saber rules: a big hit staggers you for a moment, then block answers again. (It used to take every
+					 //button for the whole flinch, and the next cut started it over: one mistake, then no way to guard)
+						if ( damage > 30 && level.time > self->aimDebounceTime + 750 )
+						{
+							self->aimDebounceTime = level.time + 250;
+							self->client->ps.pm_time = 250;
+							self->client->ps.pm_flags |= PMF_TIME_KNOCKBACK;
+						}
+					}
+					else if ( (parts == SETANIM_BOTH && damage > 30) || (self->painDebounceTime>level.time&&damage>10))
 					{//took a lot of damage in 1 hit //or took 2 hits in quick succession
 						self->aimDebounceTime = level.time + self->client->ps.torsoAnimTimer;
 						self->client->ps.pm_time = self->client->ps.torsoAnimTimer;
@@ -6355,6 +6365,17 @@ static int G_BossStageClamp( gentity_t *targ, gentity_t *attacker, int take, int
 		return take;
 	}
 	take = targ->health - floor;
+	if ( WP_SaberRules() )
+	{//saber rules: the stage is lost and the duel goes on - no untouchable window, refill, push or
+	 //recovery (the user's call, 2026-12-10). The stage's script event fires on the next think.
+		TIMER_Set( targ, "bossStageEvent", 50 );
+		s_bossStageLost[targ->s.number] = stageNum;
+		if ( d_saberCombat->integer || g_debugDamage->integer )
+		{
+			gi.Printf( S_COLOR_RED"%s: STAGE LOST - down to %d / %d health, no break\n", targ->NPC_type, floor, maxH );
+		}
+		return take;
+	}
 	//stage transition
 	TIMER_Set( targ, "bossStageRecover", g_bossStageRecover->integer );
 	targ->NPC->guardBreakTime = 0;
@@ -6405,6 +6426,10 @@ anim, pain held off for the cast so the next hit can't cut it. Falls back to G_B
 */
 void G_BossStageRepulseThink( gentity_t *self )
 {
+	if ( self && self->NPC && self->client && self->health > 0 && TIMER_Done2( self, "bossStageEvent", qtrue ) )
+	{//saber rules: a stage lost with no break - just its script event
+		G_BossStageEvent( self );
+	}
 	if ( !self || !self->NPC || !self->client || self->health <= 0
 		|| !TIMER_Done2( self, "bossStageRepulse", qtrue ) )
 	{

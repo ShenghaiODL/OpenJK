@@ -133,6 +133,30 @@ void WP_TraceSetStart( const gentity_t *ent, vec3_t start, const vec3_t mins, co
 	{
 		VectorCopy( tr.endpos, start );
 	}
+
+	if ( ent->s.number < MAX_CLIENTS )
+	{//(not the player: their shots follow the offset crosshair, WP_MissileTargetHint, and nothing else may move them)
+		return;
+	}
+	//an NPC point blank: the barrel is already inside or past the target, so start the shot in front of them
+	//(their blade counts, so a guard can meet it)
+	gi.trace( &tr, newstart, vec3_origin, vec3_origin, start, ent->s.number, CONTENTS_BODY|CONTENTS_LIGHTSABER, (EG2_Collision)0, 0 );
+	if ( ( tr.fraction < 1.0f || tr.startsolid ) && tr.entityNum < ENTITYNUM_WORLD )
+	{
+		const gentity_t *hit = &g_entities[tr.entityNum];
+		if ( (hit->contents&CONTENTS_LIGHTSABER) && hit->owner )
+		{
+			hit = hit->owner;
+		}
+		if ( hit != ent && hit->client && hit->health > 0 && hit->client->playerTeam != ent->client->playerTeam )
+		{
+			vec3_t	dir;
+			VectorSubtract( start, newstart, dir );
+			const float	len = VectorNormalize( dir );
+			const float	clear = tr.startsolid ? 0.0f : Q_max( 0.0f, tr.fraction * len - 2.0f );
+			VectorMA( newstart, clear, dir, start );
+		}
+	}
 }
 
 extern Vehicle_t *G_IsRidingVehicle( gentity_t *ent );
@@ -302,7 +326,28 @@ void G_GetAimRay( gentity_t *ent, vec3_t org, vec3_t dir )
 bool WP_MissileTargetHint(gentity_t* shooter, vec3_t start, vec3_t out)
 {
 	if ( shooter->s.number >= MAX_CLIENTS )
+	{//an NPC this close: the barrel's offset from the aim line can send the shot past them, so aim
+	 //from where it really starts. The weapon's spread stays
+		const gentity_t *e = shooter->enemy;
+		if ( shooter->NPC && e && e->client && e->health > 0
+			&& DistanceSquared( e->currentOrigin, shooter->currentOrigin ) < 96*96 )
+		{
+			vec3_t	view, toEnemy;
+			AngleVectors( shooter->client->ps.viewangles, view, NULL, NULL );
+			VectorCopy( e->currentOrigin, toEnemy );
+			toEnemy[2] += 8.0f;//chest
+			VectorSubtract( toEnemy, start, toEnemy );
+			VectorNormalize( toEnemy );
+			if ( DotProduct( view, toEnemy ) > 0.6f )
+			{//(only someone they're already facing)
+				vec3_t	spread;
+				VectorSubtract( out, view, spread );
+				VectorAdd( toEnemy, spread, out );
+				VectorNormalize( out );
+			}
+		}
 		return false;
+	}
 
 	// Trace the crosshair's own ray to find the world aim target, then redirect the shot from
 	// the muzzle toward it. In third person the camera is behind the player and looks along its
